@@ -1,0 +1,305 @@
+'use strict';
+// ---------- Oberfläche ----------
+
+const UI = { pickCrop: false, sheetKey: '', shopOpen: false, shopKey: '', speed: 1 };
+const $ = (s) => document.querySelector(s);
+
+const WEATHER_ICON = { sonne: '☀', wolken: '☁', regen: '☂' };
+const JOB_ICON = { grubbern: '⛏', saeen: '✦', duengen: '✧', ernten: '❦', pressen: '▣' };
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+// ---------- Kopfzeile ----------
+function updateHud() {
+  $('#money').innerHTML = `${Math.round(S.money).toLocaleString('de-DE')}<span class="eur"> €</span>`;
+  const h = hourOf(S.time);
+  const hh = String(Math.floor(h)).padStart(2, '0'), mm = String(Math.floor((h % 1) * 60 / 10) * 10).padStart(2, '0');
+  $('#clock').textContent = `Tag ${dayOf(S.time)} · ${hh}:${mm}`;
+  $('#weather').textContent = `${WEATHER_ICON[S.weather]} ${WEATHER[S.weather].name}`;
+  $('#speed').textContent = UI.speed === 1 ? '▶ 1×' : '▶▶ 3×';
+}
+
+// ---------- Untere Karte ----------
+function sheetModel() {
+  const i = R.selected;
+  if (i < 0) {
+    const busy = S.vehicles.filter((v) => v.busy).length;
+    return { k: 'none', busy, drivers: S.drivers, q: S.queue.length, inst: UI.installHint };
+  }
+  const fs = S.fields[i];
+  const acts = fieldActions(i);
+  const q = S.queue.find((x) => x.f === i);
+  return {
+    k: 'field', i, owned: fs.owned, s: fs.s, crop: fs.crop, ripe: fs.growth >= 1, fert: fs.fert, swath: !!fs.swath,
+    acts, q: q ? q.kind + (q.wait || '') : null, job: fs.job ? fs.job.kind + !!fs.job.workDone : null,
+    plan: fs.plan ? JSON.stringify(fs.plan) : null, pick: UI.pickCrop,
+    afford: acts.map((a) => a === 'saeen' ? 1 : S.money >= jobCost(i, a)).join(),
+    affordField: !fs.owned && S.money >= FIELDS[i].price,
+    tools: JSON.stringify(S.tools), crops: JSON.stringify(S.crops),
+  };
+}
+
+function renderSheet() {
+  const m = sheetModel();
+  const key = JSON.stringify(m);
+  if (key === UI.sheetKey) { updateSheetDynamic(); return; }
+  UI.sheetKey = key;
+  const el = $('#sheet');
+  if (m.k === 'none') {
+    el.innerHTML = `
+      <div class="sheet-row">
+        <div class="hint">Tippe auf ein Feld, um Arbeiten zu beauftragen.</div>
+      </div>
+      ${UI.installHint ? `<div class="sheet-row install-row"><span>Als App installieren: unten auf <b>Teilen</b>, dann <b>„Zum Home-Bildschirm“</b>.</span><button class="x" data-act="installClose">×</button></div>` : ''}
+      <div class="sheet-row">
+        <div class="pill" data-dyn="crew"></div>
+        <button class="btn gold" data-act="shop">Hof &amp; Fuhrpark</button>
+      </div>`;
+    updateSheetDynamic();
+    return;
+  }
+  const i = m.i, f = FIELDS[i], fs = S.fields[i];
+  let html = `<div class="sheet-head">
+      <div><div class="title">${esc(f.name)}</div><div class="sub">${fmtHa(f.ha)}</div></div>
+      <button class="x" data-act="close" aria-label="Schließen">×</button>
+    </div>`;
+
+  if (!fs.owned) {
+    html += `<div class="status">Dieses Feld gehört noch einem Nachbarn.</div>
+      <button class="btn gold wide" data-act="buyField" ${m.affordField ? '' : 'disabled'}>Feld kaufen · ${fmtMoney(f.price)}</button>`;
+    el.innerHTML = html;
+    return;
+  }
+
+  html += `<div class="status" data-dyn="status"></div>
+    <div class="bar"><div class="fill" data-dyn="bar"></div></div>
+    <div class="detail" data-dyn="detail"></div>`;
+
+  if (fs.job) {
+    // läuft
+  } else if (m.q) {
+    html += `<div class="sheet-row"><button class="btn" data-act="cancel">Auftrag abbrechen</button></div>`;
+  } else if (UI.pickCrop) {
+    html += `<div class="label">Was soll gesät werden?</div><div class="grid">`;
+    for (const c of CROP_ORDER) {
+      const cr = CROPS[c];
+      if (!S.crops[c]) continue;
+      const cost = Math.round(cr.seed * f.ha);
+      html += `<button class="btn crop" data-act="sow" data-crop="${c}" ${S.money >= cost ? '' : 'disabled'}>
+        <b>${cr.name}</b><span>Saatgut ${fmtMoney(cost)}</span><span>~${fmtMoney(cr.yield * f.ha * cropPrice(c))}</span></button>`;
+    }
+    html += `</div><button class="btn small" data-act="unpick">Zurück</button>`;
+  } else if (m.acts.length) {
+    html += `<div class="grid">`;
+    for (const a of m.acts) {
+      const cost = a === 'saeen' ? 0 : jobCost(i, a);
+      const tool = JOBS[a].tool;
+      const missing = !S.tools[tool];
+      html += `<button class="btn act" data-act="job" data-kind="${a}" ${missing || S.money < cost ? 'disabled' : ''}>
+        <b>${JOB_ICON[a]} ${JOBS[a].name}</b>
+        <span>${missing ? `${TOOLS[tool].name} fehlt` : cost ? fmtMoney(cost) : a === 'saeen' ? 'Frucht wählen' : 'kostenlos'}</span></button>`;
+    }
+    html += `</div>`;
+  }
+
+  // Feldplan
+  const p = fs.plan;
+  html += `<div class="plan">
+    <div class="plan-head"><span>Feldplan <small>Fahrer arbeiten automatisch</small></span>
+      <button class="toggle ${p ? 'on' : ''}" data-act="plan">${p ? 'An' : 'Aus'}</button></div>`;
+  if (p) {
+    html += `<div class="chips">`;
+    for (const c of CROP_ORDER) if (S.crops[c]) html += `<button class="chip ${p.crop === c ? 'on' : ''}" data-act="planCrop" data-crop="${c}">${CROPS[c].name}</button>`;
+    html += `</div><div class="chips">
+      <button class="chip ${p.fert ? 'on' : ''}" data-act="planFert" ${S.tools.spreader ? '' : 'disabled'}>Düngen</button>
+      <button class="chip ${p.press ? 'on' : ''}" data-act="planPress" ${S.tools.baler ? '' : 'disabled'}>Stroh pressen</button>
+    </div>`;
+  }
+  html += `</div>`;
+  el.innerHTML = html;
+  updateSheetDynamic();
+}
+
+function updateSheetDynamic() {
+  const crew = document.querySelector('[data-dyn="crew"]');
+  if (crew) {
+    const busy = S.vehicles.filter((v) => v.busy).length;
+    const waiting = S.queue.length;
+    crew.textContent = `Fahrer: ${busy}/${S.drivers} unterwegs${waiting ? ` · ${waiting} wartend` : ''}`;
+  }
+  const i = R.selected;
+  if (i < 0) return;
+  const fs = S.fields[i];
+  const st = document.querySelector('[data-dyn="status"]');
+  if (!st) return;
+  const bar = document.querySelector('[data-dyn="bar"]');
+  const det = document.querySelector('[data-dyn="detail"]');
+  let status = '', frac = 0, detail = '';
+  const q = S.queue.find((x) => x.f === i);
+  if (fs.job && fs.job.lanes && !fs.job.workDone) {
+    const j = fs.job;
+    frac = j.done / j.total;
+    status = `${JOBS[j.kind].name}${j.kind === 'saeen' ? ` (${CROPS[j.crop].name})` : ''}: ${Math.floor(frac * 100)} %`;
+    const v = S.vehicles.find((x) => x.id === j.veh);
+    if (v) {
+      const t = v.tasks[0];
+      const where = !t ? '' : t.t === 'goto' ? 'fährt' : t.t === 'work' ? 'arbeitet' : t.t === 'overload' ? 'überlädt' : t.t === 'sell' ? 'lädt am Silo ab' : '';
+      detail = `${v.type === 'combine' ? 'Mähdrescher' : 'Traktor'} ${where}`;
+      if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${TOOLS.combine.levels[S.tools.combine - 1].tank} t`;
+      if (j.kind === 'ernten') detail += j.hauler != null ? ' · Abfahrer hilft' : ' · ohne Abfahrer';
+      if (j.kind === 'ernten' && S.weather === 'regen') detail += ' · Regen bremst';
+    }
+  } else if (fs.job) {
+    status = 'Ernte fertig – Abfahrer bringt den Rest zum Silo';
+    frac = 1;
+  } else if (q) {
+    status = `${JOBS[q.kind].name} beauftragt`;
+    detail = q.wait ? `Wartet: ${q.wait}` : 'Gleich geht’s los…';
+  } else if (fs.s === 'sown') {
+    frac = fs.growth;
+    status = fs.growth >= 1 ? `${CROPS[fs.crop].name} ist erntereif!` : `${CROPS[fs.crop].name} wächst: ${Math.floor(fs.growth * 100)} %`;
+    detail = (fs.fert ? 'Gedüngt (+30 % Ertrag)' : 'Ungedüngt') +
+      ` · erwartet ~${fmtT(FIELDS[i].ha * CROPS[fs.crop].yield * (fs.fert ? FERT_BONUS : 1))} · ${fmtMoney(cropPrice(fs.crop))}/t`;
+    if (S.weather === 'regen' && fs.growth < 1) detail += ' · Regen: wächst schneller';
+  } else if (fs.s === 'cultivated') {
+    status = 'Gegrubbert – bereit zum Säen';
+  } else {
+    status = fs.swath ? 'Abgeerntet – Stroh liegt auf dem Feld' : 'Stoppelfeld – muss gegrubbert werden';
+    if (fs.swath && !S.tools.baler) detail = 'Mit einer Ballenpresse kannst du das Stroh verkaufen.';
+  }
+  st.textContent = status;
+  bar.style.width = Math.min(100, frac * 100) + '%';
+  bar.parentElement.style.visibility = frac > 0 ? '' : 'hidden';
+  det.textContent = detail;
+}
+
+// ---------- Hof & Fuhrpark ----------
+function renderShop() {
+  if (!UI.shopOpen) return;
+  const key = JSON.stringify([S.tools, S.drivers, S.vehicles.length, S.crops, Math.floor(S.money / 500),
+    S.vehicles.map((v) => v.tool), CROP_ORDER.map((c) => S.prices[c].toFixed(2))]);
+  if (key === UI.shopKey) return;
+  UI.shopKey = key;
+  const busy = S.vehicles.filter((v) => v.busy).length;
+  let h = `<div class="sheet-head"><div class="title">Hof &amp; Fuhrpark</div><button class="x" data-act="shopClose">×</button></div>`;
+
+  h += `<div class="sec">Personal &amp; Fahrzeuge</div>`;
+  const dc = driverPrice(S.drivers);
+  h += row(imgIcon('driver'), 'Fahrer', `${S.drivers} angestellt · ${busy} unterwegs`, `Einstellen · ${fmtMoney(dc)}`, 'hire', S.money >= dc);
+  const tc = tractorPrice(tractorCount());
+  h += row(imgIcon('tractor'), 'Traktor', `${tractorCount()} vorhanden · zieht Geräte und Anhänger`,
+    `Kaufen · ${fmtMoney(tc)}`, 'tractor', S.money >= tc && S.vehicles.length < PARK_SPOTS.length);
+
+  h += `<div class="sec">Geräte</div>`;
+  for (const k of TOOL_ORDER) {
+    const t = TOOLS[k], lv = S.tools[k], L = t.levels;
+    const cur = lv ? L[lv - 1] : null;
+    let spec = '';
+    if (!cur) spec = 'Nicht vorhanden';
+    else if (k === 'trailer') spec = `Stufe ${lv} · ${cur.cap} t Ladung`;
+    else if (k === 'combine') spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m · Tank ${cur.tank} t`;
+    else if (k === 'baler') spec = `Stufe ${lv} · Tempo ${cur.v}`;
+    else spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m Arbeitsbreite`;
+    const cost = toolUpgradeCost(k);
+    const inUse = toolInUse(k);
+    let label = cost == null ? 'Max. Stufe' : lv ? `Größer · ${fmtMoney(cost)}` : `Kaufen · ${fmtMoney(cost)}`;
+    if (cost != null && inUse) label = 'Gerade im Einsatz';
+    h += row(imgIcon(k), t.name, spec, label, cost != null ? 'tool' : null, cost != null && !inUse && S.money >= cost, `data-tool="${k}"`);
+  }
+
+  h += `<div class="sec">Früchte &amp; Marktpreise</div>`;
+  for (const c of CROP_ORDER) {
+    const cr = CROPS[c];
+    const pr = `${fmtMoney(cropPrice(c))}/t · ${cr.yield} t/ha · ${Math.round(cr.grow / DAY_LEN * 24)} Std. Wachstum`;
+    if (S.crops[c]) h += row(imgIcon('crop'), cr.name, pr, null);
+    else h += row(imgIcon('lock'), cr.name, pr, `Freischalten · ${fmtMoney(cr.unlock)}`, 'unlock', S.money >= cr.unlock, `data-crop="${c}"`);
+  }
+  h += `<div class="foot"><button class="btn small" data-act="reset">Spielstand löschen</button></div>`;
+  $('#shop-body').innerHTML = h;
+}
+
+function imgIcon(k) { return `<img src="${vehicleIcon(k)}" alt="">`; }
+function toolIcon(k) { return { grubber: '⛏', seeder: '✦', spreader: '✧', combine: '❦', baler: '▣', trailer: '▭' }[k]; }
+
+function row(icon, name, desc, btn, act, ok, extra = '') {
+  return `<div class="row"><div class="ic">${icon}</div><div class="mid"><b>${esc(name)}</b><span>${esc(desc)}</span></div>
+    ${btn ? `<button class="btn ${ok ? 'gold' : ''}" ${act ? `data-act="${act}"` : ''} ${extra} ${ok ? '' : 'disabled'}>${esc(btn)}</button>` : ''}</div>`;
+}
+
+// ---------- Meldungen ----------
+function showToasts() {
+  while (events.length) {
+    const e = events.shift();
+    const t = document.createElement('div');
+    t.className = 'toast ' + e.kind;
+    t.textContent = e.text;
+    const box = $('#toasts');
+    box.appendChild(t);
+    while (box.children.length > 3) box.firstChild.remove();
+    setTimeout(() => t.classList.add('out'), 3200);
+    setTimeout(() => t.remove(), 3700);
+  }
+}
+
+function showWelcome(res) {
+  if (res.sec < 30) return;
+  const h = Math.floor(res.sec / 3600), m = Math.floor((res.sec % 3600) / 60);
+  const dur = h ? `${h} Std. ${m} Min.` : `${m} Min.`;
+  $('#welcome-text').innerHTML = res.gained > 0
+    ? `Du warst ${dur} weg. Deine Fahrer haben weitergearbeitet und <b>${fmtMoney(res.gained)}</b> verdient.`
+    : `Du warst ${dur} weg. Die Pflanzen sind weitergewachsen.<br><small>Tipp: Mit einem Feldplan arbeiten deine Fahrer auch, wenn du nicht da bist.</small>`;
+  $('#welcome').classList.remove('hidden');
+}
+
+// ---------- Klicks ----------
+function onAction(btn) {
+  const act = btn.dataset.act;
+  const i = R.selected;
+  switch (act) {
+    case 'close': R.selected = -1; UI.pickCrop = false; break;
+    case 'job':
+      if (btn.dataset.kind === 'saeen') UI.pickCrop = true;
+      else enqueue(i, btn.dataset.kind);
+      break;
+    case 'sow': enqueue(i, 'saeen', btn.dataset.crop); UI.pickCrop = false; break;
+    case 'unpick': UI.pickCrop = false; break;
+    case 'cancel': cancelQueued(i); break;
+    case 'buyField': buyField(i); break;
+    case 'plan': {
+      const fs = S.fields[i];
+      fs.plan = fs.plan ? null : { crop: fs.crop && S.crops[fs.crop] ? fs.crop : 'weizen', fert: !!S.tools.spreader, press: !!S.tools.baler };
+      break;
+    }
+    case 'planCrop': S.fields[i].plan.crop = btn.dataset.crop; break;
+    case 'planFert': S.fields[i].plan.fert = !S.fields[i].plan.fert; break;
+    case 'planPress': S.fields[i].plan.press = !S.fields[i].plan.press; break;
+    case 'shop': UI.shopOpen = true; UI.shopKey = ''; $('#shop').classList.remove('hidden'); renderShop(); break;
+    case 'shopClose': UI.shopOpen = false; $('#shop').classList.add('hidden'); break;
+    case 'hire': hireDriver(); break;
+    case 'tractor': buyTractor(); break;
+    case 'tool': buyTool(btn.dataset.tool); break;
+    case 'unlock': unlockCrop(btn.dataset.crop); break;
+    case 'speed': UI.speed = UI.speed === 1 ? 3 : 1; break;
+    case 'welcomeOk': $('#welcome').classList.add('hidden'); break;
+    case 'installClose': S.hideInstall = true; UI.installHint = false; break;
+    case 'reset':
+      if (confirm('Wirklich den ganzen Spielstand löschen und neu anfangen?')) {
+        window.__resetting = true;
+        localStorage.removeItem(SAVE_KEY);
+        location.reload();
+      }
+      return;
+  }
+  UI.sheetKey = ''; UI.shopKey = '';
+  renderSheet(); renderShop(); updateHud();
+}
+
+function initUI() {
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    if (b && !b.disabled) onAction(b);
+  });
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  UI.installHint = isIOS && !standalone && !S.hideInstall;
+}
