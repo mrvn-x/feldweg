@@ -14,6 +14,7 @@ const DECOR = [
   { s: 'sown', crop: 'weizen', stage: 4 }, { s: 'sown', crop: 'gerste', stage: 2 },
   { s: 'cultivated' }, { s: 'sown', crop: 'raps', stage: 3 }, { s: 'sown', crop: 'gerste', stage: 4 },
   { s: 'stubble', swath: 0 }, { s: 'sown', crop: 'weizen', stage: 2 },
+  { s: 'sown', crop: 'raps', stage: 4 }, { s: 'sown', crop: 'gerste', stage: 1 },
 ];
 
 function initRender(canvas) {
@@ -31,14 +32,30 @@ function initRender(canvas) {
   for (let i = 0; i < 90; i++) R.rain.push({ x: Math.random(), y: Math.random(), s: 0.6 + Math.random() * 0.6 });
   resize();
   window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 300));
   // Start: Hof und erste Felder im Blick
-  R.cam.z = Math.max(minZoom(), Math.min(4, R.W / (WORLD_W + 6)));
-  centerOn(WORLD_W / 2, 150);
+  R.cam.z = Math.max(minZoom(), R.W / (WORLD_W - 2 * BORDER + 16));
+  R.cam.x = BORDER - 8;
+  R.cam.y = BORDER - 4 - hudBottom() / R.cam.z;
+  clampCam();
+}
+
+// iOS (Home-Bildschirm-App) meldet die Höhe teils um die Statusleiste zu klein.
+function appHeight() {
+  let h = window.innerHeight;
+  const standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+  if (standalone && screen && screen.height) {
+    const portrait = window.innerHeight >= window.innerWidth;
+    const sh = portrait ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    if (sh > h && sh - h < 120) h = sh;
+  }
+  return h;
 }
 
 function resize() {
   R.dpr = Math.min(window.devicePixelRatio || 1, 3);
-  R.W = window.innerWidth; R.H = window.innerHeight;
+  R.W = window.innerWidth; R.H = appHeight();
+  document.documentElement.style.setProperty('--app-h', R.H + 'px');
   R.canvas.width = Math.round(R.W * R.dpr);
   R.canvas.height = Math.round(R.H * R.dpr);
   R.canvas.style.width = R.W + 'px';
@@ -46,8 +63,10 @@ function resize() {
   clampCam();
 }
 
-const minZoom = () => Math.max(1, R.W / (WORLD_W + 6));
-const maxZoom = () => 14;
+const minZoom = () => R.W / WORLD_W;
+const maxZoom = () => 9;
+const hudBottom = () => { const e = document.getElementById('hud'); return e ? e.getBoundingClientRect().bottom + 6 : 70; };
+const sheetTop = () => { const e = document.getElementById('sheet'); return e ? e.getBoundingClientRect().top - 6 : R.H - 120; };
 
 function centerOn(wx, wy) {
   R.cam.x = wx - R.W / R.cam.z / 2;
@@ -55,14 +74,17 @@ function centerOn(wx, wy) {
   clampCam();
 }
 
+// Kamera begrenzen: Die Weltkante darf bis an die Kopfzeile bzw. die untere Karte heran.
 function clampCam() {
   const z = R.cam.z;
-  const vw = R.W / z, vh = R.H / z;
-  const m = 30;
+  const vw = R.W / z;
   if (vw >= WORLD_W) R.cam.x = (WORLD_W - vw) / 2;
-  else R.cam.x = Math.max(-m / z * 3, Math.min(WORLD_W - vw + m / z * 3, R.cam.x));
-  if (vh >= WORLD_H) R.cam.y = (WORLD_H - vh) / 2;
-  else R.cam.y = Math.max(-80 / z, Math.min(WORLD_H - vh + 260 / z, R.cam.y));
+  else R.cam.x = Math.max(0, Math.min(WORLD_W - vw, R.cam.x));
+  const top = hudBottom(), bottom = sheetTop();
+  const minY = -top / z;                    // Weltoberkante direkt unter der Kopfzeile
+  const maxY = WORLD_H - bottom / z;         // Weltunterkante direkt über der unteren Karte
+  if (maxY < minY) R.cam.y = (minY + maxY) / 2;
+  else R.cam.y = Math.max(minY, Math.min(maxY, R.cam.y));
 }
 
 function screenToWorld(sx, sy) {
@@ -131,27 +153,25 @@ function darkness() {
 }
 
 function drawVehicle(ctx, v) {
-  const rx = Math.round(v.x * 4) / 4, ry = Math.round(v.y * 4) / 4;
+  const rx = Math.round(v.x * 2) / 2, ry = Math.round(v.y * 2) / 2;
   ctx.save();
   ctx.translate(rx, ry);
   ctx.rotate(v.dir);
   if (v.type === 'combine') {
-    const w = TOOLS.combine.levels[S.tools.combine - 1].w;
-    const sp = combineSprite(w);
-    ctx.drawImage(sp, -8, -Math.floor(sp.height / 2));
-    // Korntank-Füllung
-    const tank = TOOLS.combine.levels[S.tools.combine - 1].tank;
+    const lv = TOOLS.combine.levels[S.tools.combine - 1];
+    const sp = combineSprite(lv.w);
+    const ox = -14, oy = -Math.floor(sp.height / 2);
+    ctx.drawImage(sp, ox, oy);
+    // Korntank-Füllung (von hinten nach vorne)
     if (v.load > 0) {
-      const fill = Math.min(1, v.load / tank);
-      ctx.fillStyle = '#e6c46a';
-      ctx.fillRect(-6, -1, Math.max(1, Math.round(5 * fill)), 3);
+      const fill = Math.min(1, v.load / lv.tank);
+      const tw = Math.max(1, Math.round(COMBINE_TANK.w * fill));
+      ctx.fillStyle = '#d8b25a';
+      ctx.fillRect(ox + COMBINE_TANK.x, oy + sp.bodyOy + COMBINE_TANK.y, tw, COMBINE_TANK.h);
+      ctx.fillStyle = '#f0d88a';
+      ctx.fillRect(ox + COMBINE_TANK.x + 1, oy + sp.bodyOy + COMBINE_TANK.y + 1, Math.max(0, tw - 2), 1);
     }
-    if (v.unloading) {
-      ctx.fillStyle = '#c23b2c';
-      ctx.fillRect(-4, -12, 1, 8);
-      ctx.fillStyle = '#e6c46a';
-      ctx.fillRect(-5, -13, 3, 2);
-    }
+
   } else {
     if (v.tool) {
       let ts;
@@ -159,9 +179,9 @@ function drawVehicle(ctx, v) {
       else if (v.tool === 'baler') ts = toolSprite('baler', 0);
       else if (v.tool === 'spreader') ts = toolSprite('spreader', 0);
       else ts = toolSprite(v.tool, TOOLS[v.tool].levels[S.tools[v.tool] - 1].w);
-      ctx.drawImage(ts, -5 - ts.width, -Math.floor(ts.height / 2));
+      ctx.drawImage(ts, -8 - ts.width + 1, -Math.floor(ts.height / 2));
     }
-    ctx.drawImage(tractorSprite(), -6, -3);
+    ctx.drawImage(tractorSprite(), -11, -6);
   }
   ctx.restore();
 }
@@ -180,10 +200,10 @@ function spawnParticles(dt) {
     else if (fs.job.kind === 'ernten') { n = 5; col = '#e8d49a'; }
     else if (fs.job.kind === 'saeen') { n = 2; col = '#8a6a48'; }
     if (S.weather === 'regen' && fs.job.kind !== 'duengen') n = Math.floor(n / 3);
-    for (let i = 0; i < n * dt * 10; i++) {
+    for (let i = 0; i < n * dt * 16; i++) {
       R.particles.push({
-        x: v.x + back * (8 + Math.random() * 6), y: v.y + (Math.random() - 0.5) * L,
-        vx: back * (2 + Math.random() * 4), vy: (Math.random() - 0.5) * 4, life, max: life, col,
+        x: v.x + back * (16 + Math.random() * 10), y: v.y + (Math.random() - 0.5) * L,
+        vx: back * (4 + Math.random() * 8), vy: (Math.random() - 0.5) * 8, life, max: life, col,
       });
     }
   }
@@ -229,7 +249,7 @@ function draw(dt) {
   const z = R.cam.z * dpr;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = '#4e6a32';
+  ctx.fillStyle = '#2b231d';
   ctx.fillRect(0, 0, R.canvas.width, R.canvas.height);
 
   const ox = Math.round(-R.cam.x * z), oy = Math.round(-R.cam.y * z);
@@ -239,7 +259,7 @@ function draw(dt) {
 
   // Strohballen
   const bale = baleSprite();
-  S.fields.forEach((fs) => { for (const [x, y] of fs.bales) ctx.drawImage(bale, x - 2, y - 2); });
+  S.fields.forEach((fs) => { for (const [x, y] of fs.bales) ctx.drawImage(bale, x - 4, y - 4); });
 
   // Nicht gekaufte Felder abdunkeln
   ctx.fillStyle = 'rgba(40,30,20,0.28)';
@@ -257,9 +277,27 @@ function draw(dt) {
   const vs = [...S.vehicles].sort((a, b) => a.y - b.y);
   for (const v of vs) {
     ctx.fillStyle = 'rgba(20,20,10,0.28)';
-    ctx.fillRect(Math.round(v.x) - 5, Math.round(v.y) - 2, 12, 6);
+    const big = v.type === 'combine';
+    const hor = Math.abs(Math.cos(v.dir)) > 0.5;
+    const sw = big ? 26 : 22, sh = big ? 14 : 12;
+    ctx.fillRect(Math.round(v.x) - (hor ? sw : sh) / 2 + 3, Math.round(v.y) - (hor ? sh : sw) / 2 + 3, hor ? sw : sh, hor ? sh : sw);
   }
   for (const v of vs) drawVehicle(ctx, v);
+  // Abtankrohr beim Überladen (Mähdrescher → Anhänger)
+  for (const v of S.vehicles) {
+    if (!v.unloading || v.job == null) continue;
+    const j = S.fields[v.job].job;
+    const h = j && S.vehicles.find((x) => x.id === j.hauler);
+    if (!h) continue;
+    const x = Math.round(v.x) - 4, y0 = Math.round(v.y) + 4, y1 = Math.round(h.y) - 4;
+    ctx.fillStyle = '#5e646c'; ctx.fillRect(x - 1, y0, 3, y1 - y0);
+    ctx.fillStyle = '#9aa0a8'; ctx.fillRect(x, y0, 1, y1 - y0);
+    const t = performance.now() / 60;
+    for (let k = 0; k < 6; k++) {
+      ctx.fillStyle = k % 2 ? '#f0d88a' : '#d8b25a';
+      ctx.fillRect(x - 1 + ((k + (t | 0)) % 3), y1 + ((k * 2 + (t | 0)) % 6), 1, 1);
+    }
+  }
 
   // Auswahl
   if (R.selected >= 0) {
@@ -290,19 +328,22 @@ function draw(dt) {
       ctx.save();
       ctx.translate(v.x, v.y);
       ctx.rotate(v.dir);
-      const g = ctx.createRadialGradient(6, 0, 1, 14, 0, 16);
-      g.addColorStop(0, 'rgba(255,230,160,0.45)');
+      const fx = v.type === 'combine' ? 18 : 10;
+      const g = ctx.createRadialGradient(fx, 0, 2, fx + 16, 0, 34);
+      g.addColorStop(0, 'rgba(255,230,160,0.5)');
       g.addColorStop(1, 'rgba(255,230,160,0)');
       ctx.fillStyle = g;
-      ctx.beginPath(); ctx.moveTo(5, 0); ctx.lineTo(28, -12); ctx.lineTo(28, 12); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(255,170,60,0.6)';
-      ctx.fillRect(-7, -2, 1, 1); ctx.fillRect(-7, 1, 1, 1);
+      ctx.beginPath(); ctx.moveTo(fx, -3); ctx.lineTo(fx + 52, -24); ctx.lineTo(fx + 52, 24); ctx.lineTo(fx, 3); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,150,50,0.7)';
+      ctx.fillRect(-11, -4, 1, 2); ctx.fillRect(-11, 3, 1, 2);
       ctx.restore();
     }
     ctx.globalCompositeOperation = 'source-over';
     // Licht im Wohnhaus
     ctx.fillStyle = 'rgba(255,210,120,0.8)';
-    ctx.fillRect(14, 27, 2, 1); ctx.fillRect(24, 27, 2, 1);
+    ctx.fillRect(66, 80, 4, 2);
+    ctx.fillStyle = 'rgba(255,220,140,0.25)'; ctx.fillRect(62, 84, 12, 6);
+    ctx.fillStyle = 'rgba(255,200,100,0.9)'; ctx.fillRect(CHAPEL.x + 6, CHAPEL.y + 10, 1, 1);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
@@ -323,7 +364,7 @@ function draw(dt) {
   }
 
   // Feldnamen
-  const fsz = Math.round(Math.max(12, Math.min(16, R.cam.z * 4)) * dpr);
+  const fsz = Math.round(Math.max(12, Math.min(17, 10 + R.cam.z * 1.6)) * dpr);
   FIELDS.forEach((f, i) => {
     const cx = ((f.x + f.w / 2) - R.cam.x) * z, cy = ((f.y + f.h / 2) - R.cam.y) * z;
     if (cx < -200 || cy < -50 || cx > R.canvas.width + 200 || cy > R.canvas.height + 50) return;

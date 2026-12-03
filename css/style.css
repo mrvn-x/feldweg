@@ -18,14 +18,14 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0; height: 100%; overflow: hidden;
-  background: #4e6a32; color: var(--text);
+  background: #2b231d; color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   overscroll-behavior: none;
 }
 button { font: inherit; color: inherit; touch-action: manipulation; cursor: pointer; }
 
-#map { position: fixed; inset: 0; touch-action: none; display: block; image-rendering: pixelated; }
+#map { position: fixed; left: 0; top: 0; width: 100vw; height: var(--app-h, 100vh); touch-action: none; display: block; image-rendering: pixelated; }
 
 /* ---------- Kopfzeile ---------- */
 #hud {
@@ -46,7 +46,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; cursor: poin
 
 /* ---------- Untere Karte ---------- */
 #sheet {
-  position: fixed; left: 0; right: 0; bottom: 0;
+  position: fixed; left: 0; right: 0; top: var(--app-h, 100vh); transform: translateY(-100%);
   background: rgba(43, 35, 29, .96);
   border-top: 2px solid var(--line);
   border-radius: 16px 16px 0 0;
@@ -96,7 +96,7 @@ button { font: inherit; color: inherit; touch-action: manipulation; cursor: poin
 
 /* ---------- Overlays ---------- */
 .overlay {
-  position: fixed; inset: 0; z-index: 30;
+  position: fixed; left: 0; right: 0; top: 0; height: var(--app-h, 100vh); z-index: 30;
   background: rgba(15, 12, 10, .55);
   display: flex; align-items: flex-end; justify-content: center;
 }

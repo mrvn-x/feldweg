@@ -66,9 +66,9 @@ function onMapTap(sx, sy) {
   const w = screenToWorld(sx, sy);
   // Fahrzeug angetippt? → dessen Feld wählen
   for (const v of S.vehicles) {
-    if (v.job != null && Math.abs(v.x - w.x) < 8 && Math.abs(v.y - w.y) < 7) { selectField(v.job); return; }
+    if (v.job != null && Math.abs(v.x - w.x) < 16 && Math.abs(v.y - w.y) < 14) { selectField(v.job); return; }
   }
-  const f = inField(w.x, w.y, 2);
+  const f = inField(w.x, w.y, 4);
   selectField(f ? f.id : -1);
 }
 

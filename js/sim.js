@@ -1,7 +1,7 @@
 'use strict';
 // ---------- Spielzustand & Simulation ----------
 
-const SAVE_KEY = 'feldweg-save-v1';
+const SAVE_KEY = 'feldweg-save-v2';
 let S = null;
 const events = [];          // Meldungen für die Oberfläche
 let quiet = false;          // während Offline-Aufholen keine Einzelmeldungen
@@ -13,7 +13,7 @@ function freshState() {
     owned: f.price === 0, s: 'stubble', crop: null, growth: 0, fert: false, swath: 0,
     bales: [], job: null, plan: null, ripeNotified: false,
   }));
-  fields[0].swath = 8;
+  fields[0].swath = 16;
   fields[1].s = 'sown'; fields[1].crop = 'weizen'; fields[1].growth = 0.86;
   return {
     v: 1,
@@ -82,7 +82,7 @@ function jobTargetDesc(fs) {
 
 // Arbeitsbreite je Auftrag
 function jobWidth(kind, fs) {
-  if (kind === 'pressen') return fs.swath || 8;
+  if (kind === 'pressen') return fs.swath || 16;
   const tool = JOBS[kind].tool;
   return TOOLS[tool].levels[S.tools[tool] - 1].w;
 }
@@ -180,8 +180,12 @@ function dispatch() {
   });
 }
 
+// Abfahrer wartet am Feldrand neben der Zufahrt, Mähdrescher hält daneben
 function haulSpot(f) {
-  return { x: Math.round((f.ex + ROAD_X) / 2), y: f.ey };
+  return { x: f.left ? f.ex - 24 : f.ex + 24, y: f.ey + 26 };
+}
+function overloadSpot(f) {
+  return { x: f.left ? f.ex - 24 : f.ex + 24, y: f.ey - 6 };
 }
 
 function startJob(veh, fi, kind, crop) {
@@ -240,8 +244,8 @@ function pushUnload(veh, fi, resume) {
   const hauler = j && j.hauler != null ? S.vehicles.find((v) => v.id === j.hauler) : null;
   const list = [];
   if (hauler) {
-    const h = haulSpot(fieldDef(fi));
-    list.push({ t: 'goto', x: fieldDef(fi).ex, y: h.y, f: fi }, { t: 'overload', f: fi });
+    const o = overloadSpot(fieldDef(fi));
+    list.push({ t: 'goto', x: o.x, y: o.y, f: fi }, { t: 'overload', f: fi });
   } else {
     list.push({ t: 'goto', x: SILO_POS.x, y: SILO_POS.y, f: -1 }, { t: 'sell' });
   }
@@ -340,9 +344,9 @@ function updateVehicle(v, dt) {
       }
       if (j.kind === 'pressen') {
         j.baleAcc += dd;
-        if (j.baleAcc >= 22) {
-          j.baleAcc -= 22;
-          fs.bales.push([Math.round(p.x + (p.goesLeft ? 4 : -4)), Math.round(p.y)]);
+        if (j.baleAcc >= BALE_SPACING) {
+          j.baleAcc -= BALE_SPACING;
+          fs.bales.push([Math.round(p.x + (p.goesLeft ? 14 : -14)), Math.round(p.y)]);
         }
       }
       if (j.done >= j.total - 1e-6) { v.tasks.shift(); finishWork(v, task.f); }

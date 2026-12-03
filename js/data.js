@@ -1,32 +1,39 @@
 'use strict';
 // ---------- Welt & Spieldaten ----------
-// 1 Welt-Pixel = 3 m.
+// 1 Welt-Pixel = 1,5 m.
 
-const WORLD_W = 260;
-const WORLD_H = 400;
-const M_PER_PX = 3;
+const WORLD_W = 560;
+const WORLD_H = 1100;
+const BORDER = 34;           // Waldgürtel rundherum
+const M_PER_PX = 1.5;
 
-const ROAD_X = 122;          // Mitte der Hauptstraße (senkrecht)
-const ROAD_HALF = 3;
-const YARD_Y = 58;           // Hofweg (waagerecht) vom Hof zur Hauptstraße
-const SILO_POS = { x: 98, y: YARD_Y };
+const ROAD_X = 280;          // Mitte des Feldwegs (senkrecht)
+const ROAD_HALF = 6;
+const YARD_Y = 186;          // Hofzufahrt (waagerecht) vom Hof zum Feldweg
+const YARD = { x: 44, y: 44, w: 216, h: 168 };
+const SILO_POS = { x: 226, y: YARD_Y };
 const PARK_SPOTS = [
-  { x: 22, y: 50 }, { x: 36, y: 50 }, { x: 50, y: 50 }, { x: 64, y: 50 },
-  { x: 22, y: 66 }, { x: 36, y: 66 }, { x: 50, y: 66 }, { x: 64, y: 66 },
+  { x: 70, y: 166 }, { x: 104, y: 166 }, { x: 138, y: 166 }, { x: 172, y: 166 },
+  { x: 70, y: 204 }, { x: 104, y: 204 }, { x: 138, y: 204 }, { x: 172, y: 204 },
 ];
+const CHAPEL = { x: 424, y: 40, w: 60, h: 56 };
+const POND = { x: 96, y: 1040, rx: 38, ry: 20 };
 
+const L_X = 44, R_X = 300, F_W = 216;
 const FIELDS = [
-  { id: 0, name: 'Hausacker',    x: 8,   y: 78,  w: 104, h: 64,  price: 0 },
-  { id: 1, name: 'Kirchweg',     x: 134, y: 10,  w: 116, h: 70,  price: 0 },
-  { id: 2, name: 'Eichenschlag', x: 134, y: 96,  w: 116, h: 84,  price: 25000 },
-  { id: 3, name: 'Bachacker',    x: 8,   y: 170, w: 104, h: 70,  price: 40000 },
-  { id: 4, name: 'Langer Schlag',x: 134, y: 198, w: 116, h: 110, price: 65000 },
-  { id: 5, name: 'Sandgrube',    x: 8,   y: 256, w: 104, h: 84,  price: 90000 },
-  { id: 6, name: 'Talgrund',     x: 134, y: 324, w: 116, h: 68,  price: 120000 },
+  { id: 0, name: 'Hausacker',     x: L_X, y: 236, w: F_W, h: 128, price: 0 },
+  { id: 1, name: 'Kirchweg',      x: R_X, y: 112, w: F_W, h: 140, price: 0 },
+  { id: 2, name: 'Eichenschlag',  x: R_X, y: 276, w: F_W, h: 164, price: 25000 },
+  { id: 3, name: 'Bachacker',     x: L_X, y: 408, w: F_W, h: 140, price: 40000 },
+  { id: 4, name: 'Langer Schlag', x: R_X, y: 484, w: F_W, h: 220, price: 65000 },
+  { id: 5, name: 'Sandgrube',     x: L_X, y: 572, w: F_W, h: 168, price: 90000 },
+  { id: 6, name: 'Talgrund',      x: R_X, y: 728, w: F_W, h: 148, price: 120000 },
+  { id: 7, name: 'Heidefeld',     x: L_X, y: 764, w: F_W, h: 228, price: 160000 },
+  { id: 8, name: 'Mühlenacker',   x: R_X, y: 900, w: F_W, h: 164, price: 210000 },
 ];
 for (const f of FIELDS) {
-  f.left = f.x + f.w < ROAD_X;                       // liegt links der Straße
-  f.ex = f.left ? f.x + f.w : f.x;                   // Zufahrt am Feldrand zur Straße
+  f.left = f.x + f.w < ROAD_X;                       // liegt links des Weges
+  f.ex = f.left ? f.x + f.w : f.x;                   // Zufahrt am Feldrand zum Weg
   f.ey = Math.round(f.y + f.h / 2);
   f.ha = (f.w * f.h * M_PER_PX * M_PER_PX) / 10000;
 }
@@ -41,21 +48,22 @@ const CROP_ORDER = ['weizen', 'gerste', 'raps'];
 const FERT_COST = 90;      // €/ha
 const FERT_BONUS = 1.3;
 const BALE_VALUE = 110;    // €/ha Stroh
+const BALE_SPACING = 44;   // px Strecke je Ballen
 
 // Werkzeuge mit Ausbaustufen: w = Arbeitsbreite (Welt-px), v = Arbeitstempo (px/s)
 const TOOLS = {
   grubber: { name: 'Grubber', job: 'grubbern', levels: [
-    { w: 6, v: 11, price: 0 }, { w: 10, v: 12, price: 9000 }, { w: 14, v: 14, price: 24000 }] },
+    { w: 12, v: 22, price: 0 }, { w: 20, v: 24, price: 9000 }, { w: 28, v: 28, price: 24000 }] },
   seeder: { name: 'Sämaschine', job: 'saeen', levels: [
-    { w: 6, v: 11, price: 0 }, { w: 10, v: 12, price: 11000 }, { w: 14, v: 14, price: 28000 }] },
+    { w: 12, v: 22, price: 0 }, { w: 20, v: 24, price: 11000 }, { w: 28, v: 28, price: 28000 }] },
   spreader: { name: 'Düngerstreuer', job: 'duengen', levels: [
-    { w: 12, v: 14, price: 6000 }, { w: 18, v: 16, price: 16000 }, { w: 24, v: 18, price: 35000 }] },
+    { w: 24, v: 28, price: 6000 }, { w: 36, v: 32, price: 16000 }, { w: 48, v: 36, price: 35000 }] },
   baler: { name: 'Ballenpresse', job: 'pressen', levels: [
-    { v: 12, price: 8000 }, { v: 17, price: 21000 }] },
+    { v: 24, price: 8000 }, { v: 34, price: 21000 }] },
   trailer: { name: 'Anhänger', job: null, levels: [
     { cap: 10, price: 0 }, { cap: 18, price: 9000 }, { cap: 28, price: 22000 }] },
   combine: { name: 'Mähdrescher', job: 'ernten', levels: [
-    { w: 8, v: 7, tank: 6, price: 0 }, { w: 12, v: 8, tank: 9, price: 45000 }, { w: 16, v: 9, tank: 12, price: 110000 }] },
+    { w: 16, v: 14, tank: 6, price: 0 }, { w: 24, v: 16, tank: 9, price: 45000 }, { w: 32, v: 18, tank: 12, price: 110000 }] },
 };
 const TOOL_ORDER = ['grubber', 'seeder', 'spreader', 'combine', 'baler', 'trailer'];
 
@@ -67,8 +75,8 @@ const JOBS = {
   pressen:  { name: 'Pressen',  verb: 'wird gepresst',   tool: 'baler' },
 };
 
-const ROAD_SPEED = 26;
-const COMBINE_ROAD_SPEED = 18;
+const ROAD_SPEED = 56;
+const COMBINE_ROAD_SPEED = 38;
 const DAY_LEN = 120;              // Sekunden Echtzeit pro Spieltag
 const OFFLINE_CAP = 8 * 3600;
 const START_MONEY = 4000;
