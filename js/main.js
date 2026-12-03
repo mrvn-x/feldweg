@@ -66,7 +66,7 @@ function onMapTap(sx, sy) {
   const w = screenToWorld(sx, sy);
   // Fahrzeug angetippt? → dessen Feld wählen
   for (const v of S.vehicles) {
-    if (v.job != null && Math.abs(v.x - w.x) < 16 && Math.abs(v.y - w.y) < 14) { selectField(v.job); return; }
+    if (v.job != null && Math.hypot(v.x - w.x, v.y - w.y) < 22) { selectField(v.job); return; }
   }
   const f = inField(w.x, w.y, 4);
   selectField(f ? f.id : -1);
@@ -110,7 +110,7 @@ function start() {
     draw(dt);
     showToasts();
     uiAcc += dt;
-    if (uiAcc > 0.2) { uiAcc = 0; updateHud(); renderSheet(); renderShop(); }
+    if (uiAcc > 0.2) { uiAcc = 0; updateHud(); renderSheet(); renderShop(); resize(); }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -125,9 +125,5 @@ function start() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  // Schrift laden, bevor auf die Karte geschrieben wird
-  const go = () => start();
-  if (document.fonts && document.fonts.load) {
-    Promise.race([document.fonts.load('700 12px Pixelify'), new Promise((r) => setTimeout(r, 1500))]).then(go, go);
-  } else go();
+  start();
 });

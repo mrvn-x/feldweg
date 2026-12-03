@@ -1,71 +1,88 @@
 'use strict';
 // ---------- Welt & Spieldaten ----------
-// 1 Welt-Pixel = 1,5 m.
+// Maßstab: 5 Welt-Pixel = 1 Meter.
 
-const WORLD_W = 560;
-const WORLD_H = 1100;
-const BORDER = 34;           // Waldgürtel rundherum
-const M_PER_PX = 1.5;
+const M_PER_PX = 0.2;
+const WORLD_W = 1500;
+const WORLD_H = 2700;
+const BORDER = 90;           // Waldgürtel rundherum
 
-const ROAD_X = 280;          // Mitte des Feldwegs (senkrecht)
-const ROAD_HALF = 6;
-const YARD_Y = 186;          // Hofzufahrt (waagerecht) vom Hof zum Feldweg
-const YARD = { x: 44, y: 44, w: 216, h: 168 };
-const SILO_POS = { x: 226, y: YARD_Y };
-const PARK_SPOTS = [
-  { x: 70, y: 166 }, { x: 104, y: 166 }, { x: 138, y: 166 }, { x: 172, y: 166 },
-  { x: 70, y: 204 }, { x: 104, y: 204 }, { x: 138, y: 204 }, { x: 172, y: 204 },
-];
-const CHAPEL = { x: 424, y: 40, w: 60, h: 56 };
-const POND = { x: 96, y: 1040, rx: 38, ry: 20 };
+const ROAD_X = 750;          // Mitte des Feldwegs (senkrecht, 6 m breit)
+const ROAD_HALF = 15;
+const LANE_O = 8;            // Rechtsverkehr: Abstand der Fahrspur zur Wegmitte
+const VERGE = 50;            // Grünstreifen zwischen Weg und Feldern
+const L_EDGE = ROAD_X - ROAD_HALF - VERGE;   // Ostkante der linken Felder
+const R_EDGE = ROAD_X + ROAD_HALF + VERGE;   // Westkante der rechten Felder
 
-const L_X = 44, R_X = 300, F_W = 216;
+const YARD = { x: 165, y: 130, w: 520, h: 340 };
+const YARD_Y = 400;                          // Hofgasse (waagerecht) zum Feldweg
+const PARK_Y = 345;
+const SILO_POS = { x: 610, y: YARD_Y - LANE_O };
+// Stellplätze (Fahrzeuge stehen mit der Front nach Norden). Platz 1 ist für den Mähdrescher.
+const PARK_SPOTS = [310, 230, 350, 390, 430, 470, 510, 550].map((x) => ({ x, y: PARK_Y }));
+// Abstellplätze der Geräte (südlich der Hofgasse)
+const TOOL_SPOTS = {
+  grubber: { x: 245, y: 446 }, seeder: { x: 300, y: 446 }, spreader: { x: 350, y: 446 },
+  baler: { x: 405, y: 446 }, trailer: { x: 470, y: 446 },
+};
+const CHAPEL = { x: 1010, y: 130, w: 150, h: 120 };
+const CHAPEL_Y = 176;
+const POND = { x: 330, y: 2470, rx: 74, ry: 42 };
+// Bach (Weltkoordinaten), quert den Feldweg mit einer Brücke
+const CREEK = [[-30, 880], [120, 892], [260, 878], [400, 895], [540, 884], [660, 896], [720, 906], [750, 924],
+  [784, 958], [830, 988], [950, 1000], [1100, 990], [1250, 1004], [1400, 994], [1540, 1000]];
+
 const FIELDS = [
-  { id: 0, name: 'Hausacker',     x: L_X, y: 236, w: F_W, h: 128, price: 0 },
-  { id: 1, name: 'Kirchweg',      x: R_X, y: 112, w: F_W, h: 140, price: 0 },
-  { id: 2, name: 'Eichenschlag',  x: R_X, y: 276, w: F_W, h: 164, price: 25000 },
-  { id: 3, name: 'Bachacker',     x: L_X, y: 408, w: F_W, h: 140, price: 40000 },
-  { id: 4, name: 'Langer Schlag', x: R_X, y: 484, w: F_W, h: 220, price: 65000 },
-  { id: 5, name: 'Sandgrube',     x: L_X, y: 572, w: F_W, h: 168, price: 90000 },
-  { id: 6, name: 'Talgrund',      x: R_X, y: 728, w: F_W, h: 148, price: 120000 },
-  { id: 7, name: 'Heidefeld',     x: L_X, y: 764, w: F_W, h: 228, price: 160000 },
-  { id: 8, name: 'Mühlenacker',   x: R_X, y: 900, w: F_W, h: 164, price: 210000 },
+  { id: 0, name: 'Hausacker',     side: 'L', w: 420, h: 300, y: 540,  price: 0 },
+  { id: 1, name: 'Kirchweg',      side: 'R', w: 400, h: 320, y: 290,  price: 0 },
+  { id: 2, name: 'Eichenschlag',  side: 'R', w: 480, h: 300, y: 660,  price: 3000 },
+  { id: 3, name: 'Bachacker',     side: 'L', w: 500, h: 340, y: 960,  price: 4500 },
+  { id: 4, name: 'Langer Schlag', side: 'R', w: 400, h: 540, y: 1080, price: 7000 },
+  { id: 5, name: 'Sandgrube',     side: 'L', w: 560, h: 400, y: 1380, price: 9500 },
+  { id: 6, name: 'Talgrund',      side: 'R', w: 560, h: 360, y: 1700, price: 12500 },
+  { id: 7, name: 'Heidefeld',     side: 'L', w: 560, h: 460, y: 1860, price: 16000 },
+  { id: 8, name: 'Mühlenacker',   side: 'R', w: 560, h: 420, y: 2140, price: 20000 },
 ];
 for (const f of FIELDS) {
-  f.left = f.x + f.w < ROAD_X;                       // liegt links des Weges
-  f.ex = f.left ? f.x + f.w : f.x;                   // Zufahrt am Feldrand zum Weg
+  f.left = f.side === 'L';
+  f.x = f.left ? L_EDGE - f.w : R_EDGE;
+  f.ex = f.left ? f.x + f.w : f.x;                    // Zufahrt am Feldrand zum Weg
   f.ey = Math.round(f.y + f.h / 2);
+  f.dA = f.left ? 1 : -1;                             // Richtung vom Feld zum Weg (x)
+  f.xv = f.left ? f.ex + VERGE / 2 : f.ex - VERGE / 2; // Mitte des Grünstreifens
   f.ha = (f.w * f.h * M_PER_PX * M_PER_PX) / 10000;
 }
 
 const CROPS = {
-  weizen: { name: 'Weizen', grow: 360, yield: 8.0, price: 125, seed: 70, unlock: 0,     ripe: 'wheat' },
-  gerste: { name: 'Gerste', grow: 280, yield: 7.0, price: 110, seed: 60, unlock: 0,     ripe: 'barley' },
-  raps:   { name: 'Raps',   grow: 420, yield: 4.0, price: 300, seed: 50, unlock: 15000, ripe: 'rape' },
+  weizen: { name: 'Weizen', grow: 360, yield: 8.0, price: 210, seed: 90, unlock: 0,    ripe: 'wheat' },
+  gerste: { name: 'Gerste', grow: 280, yield: 7.0, price: 190, seed: 80, unlock: 0,    ripe: 'barley' },
+  raps:   { name: 'Raps',   grow: 420, yield: 4.0, price: 480, seed: 70, unlock: 3000, ripe: 'rape' },
 };
 const CROP_ORDER = ['weizen', 'gerste', 'raps'];
 
-const FERT_COST = 90;      // €/ha
+const FERT_COST = 110;     // €/ha
 const FERT_BONUS = 1.3;
-const BALE_VALUE = 110;    // €/ha Stroh
-const BALE_SPACING = 44;   // px Strecke je Ballen
+const BALE_VALUE = 160;    // €/ha Stroh
+const BALE_SPACING = 70;   // px Fahrstrecke je Ballen
+const HEADLAND_MIN = 40;   // Mindestbreite Vorgewende (px) = 8 m
 
 // Werkzeuge mit Ausbaustufen: w = Arbeitsbreite (Welt-px), v = Arbeitstempo (px/s)
 const TOOLS = {
   grubber: { name: 'Grubber', job: 'grubbern', levels: [
-    { w: 12, v: 22, price: 0 }, { w: 20, v: 24, price: 9000 }, { w: 28, v: 28, price: 24000 }] },
+    { w: 20, v: 48, price: 0 }, { w: 30, v: 52, price: 1200 }, { w: 40, v: 58, price: 3000 }] },
   seeder: { name: 'Sämaschine', job: 'saeen', levels: [
-    { w: 12, v: 22, price: 0 }, { w: 20, v: 24, price: 11000 }, { w: 28, v: 28, price: 28000 }] },
+    { w: 20, v: 48, price: 0 }, { w: 30, v: 52, price: 1400 }, { w: 40, v: 58, price: 3500 }] },
   spreader: { name: 'Düngerstreuer', job: 'duengen', levels: [
-    { w: 24, v: 28, price: 6000 }, { w: 36, v: 32, price: 16000 }, { w: 48, v: 36, price: 35000 }] },
+    { w: 60, v: 44, price: 800 }, { w: 90, v: 48, price: 2000 }, { w: 120, v: 52, price: 4500 }] },
   baler: { name: 'Ballenpresse', job: 'pressen', levels: [
-    { v: 24, price: 8000 }, { v: 34, price: 21000 }] },
+    { v: 36, price: 1000 }, { v: 48, price: 2600 }] },
   trailer: { name: 'Anhänger', job: null, levels: [
-    { cap: 10, price: 0 }, { cap: 18, price: 9000 }, { cap: 28, price: 22000 }] },
+    { cap: 6, price: 0 }, { cap: 10, price: 1100 }, { cap: 16, price: 2800 }] },
   combine: { name: 'Mähdrescher', job: 'ernten', levels: [
-    { w: 16, v: 14, tank: 6, price: 0 }, { w: 24, v: 16, tank: 9, price: 45000 }, { w: 32, v: 18, tank: 12, price: 110000 }] },
+    { w: 25, v: 32, tank: 1.6, price: 0 }, { w: 35, v: 36, tank: 2.6, price: 5500 }, { w: 45, v: 40, tank: 4, price: 14000 }] },
 };
 const TOOL_ORDER = ['grubber', 'seeder', 'spreader', 'combine', 'baler', 'trailer'];
+const TRAILED = { baler: true, trailer: true };
 
 const JOBS = {
   grubbern: { name: 'Grubbern', verb: 'wird gegrubbert', tool: 'grubber' },
@@ -75,14 +92,15 @@ const JOBS = {
   pressen:  { name: 'Pressen',  verb: 'wird gepresst',   tool: 'baler' },
 };
 
-const ROAD_SPEED = 56;
-const COMBINE_ROAD_SPEED = 38;
+const ROAD_SPEED = 80;
+const COMBINE_ROAD_SPEED = 52;
+const REVERSE_SPEED = 22;
 const DAY_LEN = 120;              // Sekunden Echtzeit pro Spieltag
 const OFFLINE_CAP = 8 * 3600;
-const START_MONEY = 4000;
+const START_MONEY = 500;
 
-const tractorPrice = (n) => Math.round(15000 * Math.pow(1.8, n - 1));   // n = Anzahl bereits besessen
-const driverPrice = (n) => Math.round(3000 * Math.pow(2.2, n - 2));
+const tractorPrice = (n) => Math.round(2000 * Math.pow(1.8, n - 1));   // n = Anzahl bereits besessen
+const driverPrice = (n) => Math.round(400 * Math.pow(2.2, n - 2));
 
 const WEATHER = {
   sonne:  { name: 'Sonnig',  grow: 1.0, work: 1.0 },

@@ -136,16 +136,16 @@ function updateSheetDynamic() {
   const det = document.querySelector('[data-dyn="detail"]');
   let status = '', frac = 0, detail = '';
   const q = S.queue.find((x) => x.f === i);
-  if (fs.job && fs.job.lanes && !fs.job.workDone) {
+  if (fs.job && !fs.job.workDone) {
     const j = fs.job;
     frac = j.done / j.total;
     status = `${JOBS[j.kind].name}${j.kind === 'saeen' ? ` (${CROPS[j.crop].name})` : ''}: ${Math.floor(frac * 100)} %`;
     const v = S.vehicles.find((x) => x.id === j.veh);
     if (v) {
       const t = v.tasks[0];
-      const where = !t ? '' : t.t === 'goto' ? 'fährt' : t.t === 'work' ? 'arbeitet' : t.t === 'overload' ? 'überlädt' : t.t === 'sell' ? 'lädt am Silo ab' : '';
+      const where = !t ? '' : t.t === 'goto' ? 'fährt' : t.t === 'work' ? 'arbeitet' : t.t === 'overload' ? 'überlädt' : t.t === 'waitHauler' ? 'wartet auf den Abfahrer' : t.t === 'sell' ? 'lädt am Silo ab' : '';
       detail = `${v.type === 'combine' ? 'Mähdrescher' : 'Traktor'} ${where}`;
-      if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${TOOLS.combine.levels[S.tools.combine - 1].tank} t`;
+      if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${fmtT(tankCap())}`;
       if (j.kind === 'ernten') detail += j.hauler != null ? ' · Abfahrer hilft' : ' · ohne Abfahrer';
       if (j.kind === 'ernten' && S.weather === 'regen') detail += ' · Regen bremst';
     }
@@ -197,7 +197,7 @@ function renderShop() {
     let spec = '';
     if (!cur) spec = 'Nicht vorhanden';
     else if (k === 'trailer') spec = `Stufe ${lv} · ${cur.cap} t Ladung`;
-    else if (k === 'combine') spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m · Tank ${cur.tank} t`;
+    else if (k === 'combine') spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m · Tank ${fmtT(cur.tank)}`;
     else if (k === 'baler') spec = `Stufe ${lv} · Tempo ${cur.v}`;
     else spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m Arbeitsbreite`;
     const cost = toolUpgradeCost(k);

@@ -1,22 +1,27 @@
 'use strict';
 // ---------- Spielzustand & Simulation ----------
 
-const SAVE_KEY = 'feldweg-save-v2';
+const SAVE_KEY = 'feldweg-save-v3';
 let S = null;
 const events = [];          // Meldungen für die Oberfläche
 let quiet = false;          // während Offline-Aufholen keine Einzelmeldungen
 
 function emit(text, kind = 'info') { if (!quiet) events.push({ text, kind }); }
 
+// Geometrie der Fahrzeuge (px)
+const HITCH = 13;                                 // Zugmaul hinter der Traktormitte
+const TRAIL_LB = { trailer: 34, baler: 26 };      // Zugmaul → Achse des Anhängers
+const PAINT_OFF = { grubbern: -20, saeen: -22, duengen: -16, ernten: 28, pressen: -30 };
+
 function freshState() {
   const fields = FIELDS.map((f) => ({
     owned: f.price === 0, s: 'stubble', crop: null, growth: 0, fert: false, swath: 0,
     bales: [], job: null, plan: null, ripeNotified: false,
   }));
-  fields[0].swath = 16;
+  fields[0].swath = 25;
   fields[1].s = 'sown'; fields[1].crop = 'weizen'; fields[1].growth = 0.86;
   return {
-    v: 1,
+    v: 3,
     money: START_MONEY,
     earned: 0,
     time: DAY_LEN * (7 / 24),
@@ -36,7 +41,8 @@ function freshState() {
 
 function newVehicle(id, type, park) {
   const p = PARK_SPOTS[park];
-  return { id, type, park, x: p.x, y: p.y, dir: 0, loc: -1, tool: null, load: 0, cargo: null, busy: false, tasks: [], job: null };
+  return { id, type, park, x: p.x, y: p.y, h: -Math.PI / 2, ax: p.x, ay: p.y + 40, loc: { k: 'spot' },
+    tool: null, load: 0, cargo: null, busy: false, tasks: [], job: null, odo: 0 };
 }
 
 function save() {
@@ -48,7 +54,7 @@ function load() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const d = JSON.parse(raw);
-    if (d.v !== 1) return false;
+    if (d.v !== 3) return false;
     S = d;
     return true;
   } catch (e) { return false; }
@@ -63,6 +69,9 @@ const cropPrice = (c) => CROPS[c].price * S.prices[c];
 const freeDrivers = () => S.drivers - S.vehicles.filter((v) => v.busy).length;
 const toolInUse = (kind) => S.vehicles.some((v) => v.tool === kind);
 const tractorCount = () => S.vehicles.filter((v) => v.type === 'tractor').length;
+const vehById = (id) => S.vehicles.find((v) => v.id === id);
+const tankCap = () => TOOLS.combine.levels[S.tools.combine - 1].tank;
+const trailerCap = () => TOOLS.trailer.levels[S.tools.trailer - 1].cap;
 
 function fieldDesc(fs) {
   if (fs.s === 'sown') return { s: 'sown', crop: fs.crop, stage: growthStage(fs.growth), fert: fs.fert };
@@ -75,14 +84,14 @@ function jobTargetDesc(fs) {
     case 'grubbern': return { s: 'cultivated' };
     case 'saeen': return { s: 'sown', crop: j.crop, stage: 0, fert: false };
     case 'duengen': return { ...fieldDesc(fs), fert: true, fertDots: true };
-    case 'ernten': return { s: 'stubble', swath: j.L };
+    case 'ernten': return { s: 'stubble', swath: j.w };
     case 'pressen': return { s: 'stubble', swath: 0 };
   }
 }
 
 // Arbeitsbreite je Auftrag
 function jobWidth(kind, fs) {
-  if (kind === 'pressen') return fs.swath || 16;
+  if (kind === 'pressen') return fs.swath || 25;
   const tool = JOBS[kind].tool;
   return TOOLS[tool].levels[S.tools[tool] - 1].w;
 }
@@ -91,14 +100,19 @@ function jobSpeed(kind) {
   return TOOLS[tool].levels[S.tools[tool] - 1].v;
 }
 
-// Position auf dem Feld nach Strecke d (Bahn für Bahn)
-function posAt(fi, j, d) {
-  const f = fieldDef(fi);
-  const i = Math.min(Math.floor(d / f.w), j.lanes - 1);
-  const s = Math.min(d - i * f.w, f.w);
-  const goesLeft = f.left ? i % 2 === 0 : i % 2 === 1;
-  const y = Math.min(f.y + i * j.L + j.L / 2, f.y + f.h - j.L / 2);
-  return { x: goesLeft ? f.x + f.w - s : f.x + s, y, dir: goesLeft ? Math.PI : 0, lane: i, s, goesLeft };
+// bearbeitete Fläche bis Strecke dp (Summe der Bahn-Rechtecke)
+function workedArea(g, dp) {
+  let a = 0;
+  for (const s of g.segs) {
+    if (dp <= s.d0) continue;
+    const fr = Math.min(1, (dp - s.d0) / (s.d1 - s.d0 || 1));
+    a += fr * (s.u1 - s.u0) * (s.v1 - s.v0);
+  }
+  return a;
+}
+function segArea(g) {
+  if (g.segArea == null) g.segArea = g.segs.reduce((a, s) => a + (s.u1 - s.u0) * (s.v1 - s.v0), 0);
+  return g.segArea;
 }
 
 // Mögliche Arbeiten für ein Feld
@@ -173,37 +187,36 @@ function dispatch() {
     if (freeDrivers() <= 0 || !S.tools.trailer || toolInUse('trailer')) return;
     const veh = S.vehicles.find((v) => !v.busy && v.type === 'tractor');
     if (!veh) return;
-    const f = fieldDef(fi);
-    veh.busy = true; veh.tool = 'trailer'; veh.load = 0; veh.cargo = fs.crop; veh.job = fi;
+    veh.busy = true; setTool(veh, 'trailer'); veh.load = 0; veh.cargo = fs.crop; veh.job = fi;
     j.hauler = veh.id;
-    veh.tasks = [{ t: 'goto', x: haulSpot(f).x, y: haulSpot(f).y, f: fi }, { t: 'haul', f: fi }];
+    veh.tasks = [{ t: 'goto', dest: { k: 'haul', f: fi } }, { t: 'haul', f: fi }];
   });
 }
 
-// Abfahrer wartet am Feldrand neben der Zufahrt, Mähdrescher hält daneben
-function haulSpot(f) {
-  return { x: f.left ? f.ex - 24 : f.ex + 24, y: f.ey + 26 };
-}
-function overloadSpot(f) {
-  return { x: f.left ? f.ex - 24 : f.ex + 24, y: f.ey - 6 };
+function setTool(v, tool) {
+  v.tool = tool;
+  if (tool && TRAILED[tool]) {
+    v.ax = v.x - Math.cos(v.h) * (HITCH + TRAIL_LB[tool]);
+    v.ay = v.y - Math.sin(v.h) * (HITCH + TRAIL_LB[tool]);
+  }
 }
 
 function startJob(veh, fi, kind, crop) {
   const fs = S.fields[fi];
   const f = fieldDef(fi);
-  const L = jobWidth(kind, fs);
-  const lanes = Math.ceil(f.h / L);
-  fs.job = { kind, crop: crop || fs.crop, L, lanes, total: lanes * f.w, done: 0, veh: veh.id, hauler: null, baleAcc: 0 };
+  const w = jobWidth(kind, fs);
+  const g = jobGeom(fi, w);
+  fs.job = { kind, crop: crop || fs.crop, w, total: g.total, done: 0, resume: null, veh: veh.id, hauler: null, baleAcc: 0 };
   veh.busy = true;
   veh.job = fi;
-  veh.tool = JOBS[kind].tool;
+  setTool(veh, kind === 'ernten' ? null : JOBS[kind].tool);
   if (kind === 'grubbern') fs.bales = [];
   if (kind === 'ernten') {
     const c = CROPS[fs.crop];
     fs.harvest = { total: f.ha * c.yield * (fs.fert ? FERT_BONUS : 1) * (0.92 + Math.random() * 0.16) };
     veh.load = 0; veh.cargo = fs.crop;
   }
-  veh.tasks = [{ t: 'goto', lane: true, f: fi }, { t: 'work', f: fi }];
+  veh.tasks = [{ t: 'goto', dest: { k: 'field', f: fi, to: g.cp[0] } }, { t: 'work', f: fi }];
   emit(`${f.name}: ${JOBS[kind].name} beginnt`);
 }
 
@@ -222,35 +235,30 @@ function finishWork(veh, fi) {
       emit(`${f.name}: ${fs.bales.length} Strohballen verkauft (+${fmtMoney(v)})`, 'money');
       break;
     }
-    case 'ernten': fs.s = 'stubble'; fs.swath = j.L; fs.fert = false; fs.growth = 0; break;
+    case 'ernten': fs.s = 'stubble'; fs.swath = j.w; fs.fert = false; fs.growth = 0; break;
   }
   fs._dirty = true;
   if (j.kind === 'ernten') {
     j.workDone = true;
-    // Rest abladen, dann Auftrag beenden
-    if (veh.load > 0.01) pushUnload(veh, fi, false);
+    if (veh.load > 0.01) pushUnload(veh, fi, null);
     veh.tasks.push({ t: 'endJob', f: fi });
   } else {
     fs.job = null;
     emit(`${f.name}: ${JOBS[j.kind].name} fertig`);
   }
-  veh.tasks.push({ t: 'goto', x: PARK_SPOTS[veh.park].x, y: PARK_SPOTS[veh.park].y, f: -1 }, { t: 'finish' });
+  veh.tasks.push({ t: 'goto', dest: { k: 'spot' } }, { t: 'finish' });
 }
 
-// Mähdrescher entleeren: zum Abfahrer oder selbst zum Silo
-function pushUnload(veh, fi, resume) {
-  const fs = S.fields[fi];
-  const j = fs.job;
-  const hauler = j && j.hauler != null ? S.vehicles.find((v) => v.id === j.hauler) : null;
-  const list = [];
-  if (hauler) {
-    const o = overloadSpot(fieldDef(fi));
-    list.push({ t: 'goto', x: o.x, y: o.y, f: fi }, { t: 'overload', f: fi });
-  } else {
-    list.push({ t: 'goto', x: SILO_POS.x, y: SILO_POS.y, f: -1 }, { t: 'sell' });
-  }
-  if (resume) list.push({ t: 'goto', lane: true, f: fi });
-  veh.tasks.splice(resume ? 0 : veh.tasks.length, 0, ...list);
+// Mähdrescher entleeren: zum Abfahrer an der Feldzufahrt oder selbst zum Silo.
+// resumeCp = Feldpunkt, an dem danach weitergearbeitet wird (null = Ende)
+function pushUnload(veh, fi, resumeCp) {
+  const j = S.fields[fi].job;
+  const hauler = j && j.hauler != null ? vehById(j.hauler) : null;
+  const list = hauler
+    ? [{ t: 'waitHauler', f: fi }, { t: 'goto', dest: { k: 'ovl', f: fi } }, { t: 'overload', f: fi }]
+    : [{ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }];
+  if (resumeCp) list.push({ t: 'goto', dest: { k: 'field', f: fi, to: resumeCp } });
+  veh.tasks.splice(resumeCp ? 0 : veh.tasks.length, 0, ...list);
 }
 
 function earn(v) { S.money += v; S.earned += v; }
@@ -264,50 +272,186 @@ function sellLoad(veh) {
   veh.load = 0;
 }
 
+// ---------- Wegeplanung ----------
+// Vorgewende-Parameter für Fahrten im Feld (nur über schon bearbeitete Streifen)
+function fieldRouteParams(fi) {
+  const j = S.fields[fi].job;
+  if (!j) return { hw: HEADLAND_MIN, q: HEADLAND_MIN / 2 };
+  const g = jobGeom(fi, j.w);
+  const ringsDone = g.rings.filter((r) => r.d1 <= j.done + 0.5).length;
+  const q = ringsDone >= g.n ? g.hw / 2 : g.rings[Math.max(0, ringsDone - 1)].c;
+  return { hw: g.hw, q };
+}
+
+const roadEdge = (side) => ROAD_X + side * ROAD_HALF;   // side: -1 = westlich, +1 = östlich
+
+function planRoute(v, dest) {
+  const loc = v.loc || { k: 'spot' };
+  const legs = [];
+  const fwd = [[v.x, v.y]];
+  const add = (pts) => { for (const p of pts) fwd.push(p); };
+
+  // --- gleicher Ort ---
+  if (loc.k === 'field' && dest.k === 'field' && loc.f === dest.f) {
+    const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
+    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), dest.to).map(([u, vv]) => c2w(f, u, vv)));
+    return [{ pts: smooth(fwd, 14), rev: false }];
+  }
+  if (loc.k === 'field' && dest.k === 'ovl' && loc.f === dest.f) {
+    const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
+    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [0, f.h / 2]).map(([u, vv]) => c2w(f, u, vv)));
+    add([[f.xv, f.ey]]);
+    return [{ pts: smooth(fwd, 14), rev: false }];
+  }
+  if (loc.k === 'ovl' && dest.k === 'field' && loc.f === dest.f) {
+    const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
+    const s = dest.to[1] < f.h / 2 ? 1 : -1;
+    const back = [q, f.h / 2 + 34 * s];
+    legs.push({ pts: smooth([[v.x, v.y], c2w(f, q, f.h / 2), c2w(f, back[0], back[1])], 22), rev: true });
+    const p = c2w(f, back[0], back[1]);
+    const pts = [p, ...fieldRoute(loc.f, hw, q, back, dest.to).map(([u, vv]) => c2w(f, u, vv))];
+    legs.push({ pts: smooth(pts, 14), rev: false });
+    return legs;
+  }
+  if (loc.k === dest.k && (loc.k === 'spot' || loc.k === 'silo')) return [];
+  if (loc.k === 'silo' && dest.k === 'spot') {
+    const sx = PARK_SPOTS[v.park].x;
+    add(smooth([[SILO_POS.x, YARD_Y - LANE_O], [sx, YARD_Y - LANE_O], [sx, PARK_Y]], 44));
+    return [{ pts: smooth(fwd, 14), rev: false }];
+  }
+
+  // --- Ausfahrt ---
+  if (loc.k === 'spot') {
+    const sx = PARK_SPOTS[v.park].x;
+    legs.push({ pts: smooth([[v.x, v.y], [sx, YARD_Y + LANE_O], [sx - 60, YARD_Y + LANE_O]], 40), rev: true });
+    fwd.length = 0;
+    add([[sx - 60, YARD_Y + LANE_O], [roadEdge(-1), YARD_Y + LANE_O]]);
+  } else if (loc.k === 'silo') {
+    const X = SILO_POS.x, Y = YARD_Y - LANE_O;
+    add(spline([[X, Y], [X - 30, Y + 3], [X - 48, Y + 26], [X - 32, Y + 50], [X - 4, Y + 46], [X + 16, Y + 26], [X + 46, YARD_Y + LANE_O]], 6).slice(1));
+    add([[roadEdge(-1), YARD_Y + LANE_O]]);
+  } else if (loc.k === 'field') {
+    const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
+    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [0, f.h / 2 + LANE_O * f.dA]).map(([u, vv]) => c2w(f, u, vv)));
+    add([[roadEdge(-f.dA), f.ey + LANE_O * f.dA]]);
+  } else if (loc.k === 'ovl') {
+    const f = FIELDS[loc.f];
+    add([[f.xv + f.dA * 12, f.ey + LANE_O * f.dA], [roadEdge(-f.dA), f.ey + LANE_O * f.dA]]);
+  } else if (loc.k === 'haul') {
+    const f = FIELDS[loc.f];
+    const y = f.ey + 104;
+    add(smooth([[v.x, v.y], [f.xv, y], [ROAD_X + LANE_O, y], [ROAD_X + LANE_O, y - 30]], 24).slice(1));
+  }
+
+  // --- Einfahrt (Punkte ab der Wegkante) ---
+  let ent;
+  if (dest.k === 'spot') {
+    const sx = PARK_SPOTS[v.park].x;
+    ent = [[roadEdge(-1), YARD_Y - LANE_O], ...smooth([[SILO_POS.x, YARD_Y - LANE_O], [sx, YARD_Y - LANE_O], [sx, PARK_Y]], 44)];
+  } else if (dest.k === 'silo') {
+    ent = [[roadEdge(-1), YARD_Y - LANE_O], [SILO_POS.x, YARD_Y - LANE_O]];
+  } else if (dest.k === 'field') {
+    const f = FIELDS[dest.f], { hw, q } = fieldRouteParams(dest.f);
+    ent = [[roadEdge(-f.dA), f.ey - LANE_O * f.dA],
+      ...fieldRoute(dest.f, hw, q, [0, f.h / 2 - LANE_O * f.dA], dest.to).map(([u, vv]) => c2w(f, u, vv))];
+  } else if (dest.k === 'haul') {
+    const f = FIELDS[dest.f];
+    ent = smooth([[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey + 70]], 16);
+  } else if (dest.k === 'ovl') {
+    const f = FIELDS[dest.f];
+    ent = [[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey]];
+  }
+
+  // --- Feldweg ---
+  const E = fwd[fwd.length - 1], I = ent[0];
+  const dy = I[1] - E[1];
+  if (Math.abs(dy) < 26) {
+    const s = E[0] < ROAD_X ? 1 : -1;
+    add([[ROAD_X + s * 10, E[1]], [ROAD_X + s * 10, I[1]]]);
+  } else {
+    const lx = ROAD_X - LANE_O * Math.sign(dy);
+    add([[lx, E[1]], [lx, I[1]]]);
+  }
+  add(ent);
+  legs.push({ pts: smooth(fwd, 14), rev: false });
+  return legs;
+}
+
 // ---------- Fahrzeuge ----------
-function routePoints(v, tx, ty, tf) {
-  const pts = [];
-  const from = v.loc;
-  if (from === tf && from >= 0) {
-    // innerhalb desselben Feldes: erst waagerecht, dann senkrecht
-    pts.push([tx, v.y], [tx, ty]);
-    return pts;
-  }
-  if (from >= 0) {
-    const f = fieldDef(from);
-    if (Math.abs(v.y - f.ey) > 0.5 || (f.left ? v.x < f.ex : v.x > f.ex)) pts.push([f.ex, v.y], [f.ex, f.ey]);
-    pts.push([ROAD_X, f.ey]);
-  } else {
-    pts.push([v.x, YARD_Y], [ROAD_X, YARD_Y]);
-  }
-  if (tf >= 0) {
-    const f = fieldDef(tf);
-    pts.push([ROAD_X, f.ey]);
-    if (ty === f.ey && (f.left ? tx >= f.ex : tx <= f.ex)) pts.push([tx, ty]);
-    else pts.push([f.ex, f.ey], [f.ex, ty], [tx, ty]);
-  } else {
-    pts.push([ROAD_X, YARD_Y], [tx, YARD_Y], [tx, ty]);
+const pathCache = new WeakMap();
+function legPath(leg) {
+  let P = pathCache.get(leg);
+  if (!P) { P = makePath(leg.pts); pathCache.set(leg, P); }
+  return P;
+}
+
+function updateTrailer(v) {
+  if (!v.tool || !TRAILED[v.tool]) return;
+  const hx = v.x - Math.cos(v.h) * HITCH, hy = v.y - Math.sin(v.h) * HITCH;
+  let dx = hx - v.ax, dy = hy - v.ay;
+  const L = Math.hypot(dx, dy) || 1;
+  const lb = TRAIL_LB[v.tool];
+  v.ax = hx - (dx / L) * lb; v.ay = hy - (dy / L) * lb;
+}
+const trailerHeading = (v) => Math.atan2(v.y - Math.sin(v.h) * HITCH - v.ay, v.x - Math.cos(v.h) * HITCH - v.ax);
+
+function setPose(v, x, y, h) {
+  v.odo = (v.odo || 0) + Math.hypot(x - v.x, y - v.y);
+  v.x = x; v.y = y; v.h = h;
+  updateTrailer(v);
+}
+
+// Hindernispunkte eines Fahrzeugs
+function bodyPts(o) {
+  const pts = [[o.x, o.y, o.type === 'combine' ? 11 : 7]];
+  if (o.type === 'combine') pts.push([o.x + Math.cos(o.h) * 20, o.y + Math.sin(o.h) * 20, 10]);
+  if (o.tool && TRAILED[o.tool]) {
+    pts.push([o.ax, o.ay, 7]);
+    const th = trailerHeading(o);
+    pts.push([o.ax + Math.cos(th) * 12, o.ay + Math.sin(th) * 12, 7]);
   }
   return pts;
 }
 
-function moveAlong(v, task, speed, dt) {
-  let budget = speed * dt;
-  while (budget > 0 && task.pts.length) {
-    const [tx, ty] = task.pts[0];
-    const dx = tx - v.x, dy = ty - v.y;
-    const d = Math.abs(dx) + Math.abs(dy);
-    if (d < 0.001) { task.pts.shift(); continue; }
-    // achsenparallel fahren
-    if (Math.abs(dx) > 0.001) {
-      const st = Math.min(Math.abs(dx), budget);
-      v.x += Math.sign(dx) * st; budget -= st; v.dir = dx > 0 ? 0 : Math.PI;
-    } else {
-      const st = Math.min(Math.abs(dy), budget);
-      v.y += Math.sign(dy) * st; budget -= st; v.dir = dy > 0 ? Math.PI / 2 : -Math.PI / 2;
+function blockedBy(v, rev) {
+  const a = rev ? v.h + Math.PI : v.h;
+  const fx = Math.cos(a), fy = Math.sin(a);
+  const reach = v.type === 'combine' ? (rev ? 26 : 34) : (rev ? 16 : 15);
+  const half = v.type === 'combine' ? 9 : 7;
+  for (const o of S.vehicles) {
+    if (o === v) continue;
+    for (const [px, py, r] of bodyPts(o)) {
+      const dx = px - v.x, dy = py - v.y;
+      const along = dx * fx + dy * fy;
+      if (along <= 0 || along > reach + r + 8) continue;
+      if (Math.abs(dx * fy - dy * fx) < half + r - 2) return o;
     }
   }
-  return task.pts.length === 0;
+  return null;
+}
+
+function driveStep(v, task, dt) {
+  if (!task.legs) { task.legs = planRoute(v, task.dest); task.li = 0; task.d = 0; }
+  if (task.li >= task.legs.length) return true;
+  const leg = task.legs[task.li];
+  const P = legPath(leg);
+  let sp = leg.rev ? REVERSE_SPEED : v.type === 'combine' ? COMBINE_ROAD_SPEED : ROAD_SPEED;
+  if (!leg.rev && inField(v.x, v.y, 2)) sp *= 0.55;
+  // Abstand halten
+  const o = v.ghost > 0 ? null : blockedBy(v, leg.rev);
+  if (v.ghost > 0) v.ghost -= dt;
+  if (o && !(o.blocked === v.id && v.id < o.id)) {
+    v.blocked = o.id;
+    v.wait = (v.wait || 0) + dt;
+    if (v.wait > 4) { v.ghost = 2; v.wait = 0; }
+    return false;
+  }
+  v.blocked = null; v.wait = 0;
+  task.d = Math.min(P.len, task.d + sp * dt);
+  const p = pathPose(P, task.d);
+  setPose(v, p.x, p.y, leg.rev ? p.h + Math.PI : p.h);
+  if (task.d >= P.len - 1e-6) { task.li++; task.d = 0; }
+  return task.li >= task.legs.length;
 }
 
 function updateVehicle(v, dt) {
@@ -316,51 +460,73 @@ function updateVehicle(v, dt) {
   const wx = WEATHER[S.weather];
   switch (task.t) {
     case 'goto': {
-      if (!task.pts) {
-        let tx = task.x, ty = task.y;
-        if (task.lane) {
-          const fs = S.fields[task.f];
-          const p = posAt(task.f, fs.job, fs.job.done);
-          tx = p.x; ty = p.y;
-        }
-        task.pts = routePoints(v, tx, ty, task.f);
+      if (driveStep(v, task, dt)) {
+        v.loc = { k: task.dest.k, f: task.dest.f };
+        v.tasks.shift();
       }
-      const sp = v.type === 'combine' ? COMBINE_ROAD_SPEED : ROAD_SPEED;
-      if (moveAlong(v, task, sp, dt)) { v.loc = task.f; v.tasks.shift(); }
       break;
     }
     case 'work': {
       const fs = S.fields[task.f];
       const j = fs.job;
-      const speed = jobSpeed(j.kind) * (j.kind === 'ernten' ? wx.work : 1);
-      const dd = Math.min(speed * dt, j.total - j.done);
-      j.done += dd;
-      const p = posAt(task.f, j, j.done);
-      v.x = p.x; v.y = p.y; v.dir = p.dir;
+      const g = jobGeom(task.f, j.w);
+      if (j.resume != null) { j.done = j.resume; j.resume = null; }
+      let speed = jobSpeed(j.kind) * (j.kind === 'ernten' ? wx.work : 1);
+      if (inTurn(g, j.done)) speed *= 0.6;
+      const prev = j.done;
+      let nd = Math.min(g.total, prev + speed * dt);
+      let unloadAt = null;
       if (j.kind === 'ernten') {
-        v.load += (dd / j.total) * fs.harvest.total;
-        const tank = TOOLS.combine.levels[S.tools.combine - 1].tank;
-        if (v.load >= tank && j.done < j.total) { pushUnload(v, task.f, true); break; }
+        const m = g.marks.find((mk) => mk.d > prev && mk.d <= nd);
+        if (m) {
+          const next = fs.harvest.total * (m.area / segArea(g));
+          const cap = tankCap();
+          const projected = v.load + (fs.harvest.total * (workedArea(g, m.d + PAINT_OFF.ernten) - workedArea(g, prev + PAINT_OFF.ernten)) / segArea(g));
+          if (projected > cap * 0.2 && projected + next > cap * 1.05) { nd = m.d; unloadAt = m; }
+        }
+        const off = PAINT_OFF.ernten;
+        v.load += fs.harvest.total * (workedArea(g, nd + off) - workedArea(g, prev + off)) / segArea(g);
       }
-      if (j.kind === 'pressen') {
-        j.baleAcc += dd;
+      j.done = nd;
+      const p = pathPose(g.path, nd);
+      setPose(v, p.x, p.y, p.h);
+      if (j.kind === 'pressen' && !inTurn(g, nd)) {
+        j.baleAcc += nd - prev;
         if (j.baleAcc >= BALE_SPACING) {
           j.baleAcc -= BALE_SPACING;
-          fs.bales.push([Math.round(p.x + (p.goesLeft ? 14 : -14)), Math.round(p.y)]);
+          const th = trailerHeading(v);
+          fs.bales.push([Math.round(v.ax - Math.cos(th) * 9), Math.round(v.ay - Math.sin(th) * 9), Math.round(th * 100) / 100]);
         }
       }
-      if (j.done >= j.total - 1e-6) { v.tasks.shift(); finishWork(v, task.f); }
+      if (unloadAt) {
+        j.resume = unloadAt.next;
+        const rp = pathPoint(g.path, unloadAt.next);
+        pushUnload(v, task.f, w2c(FIELDS[task.f], rp[0], rp[1]));
+        break;
+      }
+      if (nd >= g.total - 1e-6) { v.tasks.shift(); finishWork(v, task.f); }
+      break;
+    }
+    case 'waitHauler': {
+      const j = S.fields[task.f].job;
+      const h = j && j.hauler != null ? vehById(j.hauler) : null;
+      if (!h) {
+        v.tasks.shift();
+        v.tasks.splice(0, 2, { t: 'goto', dest: { k: 'silo' } }, { t: 'sell' });
+        break;
+      }
+      if (h.tasks[0] && h.tasks[0].t === 'haul' && h.load < trailerCap() - 0.3) v.tasks.shift();
       break;
     }
     case 'overload': {
       const fs = S.fields[task.f];
       const j = fs.job;
-      const h = j && S.vehicles.find((x) => x.id === j.hauler);
-      if (!h) { v.tasks.shift(); pushUnloadSelf(v); break; }
+      const h = j && j.hauler != null ? vehById(j.hauler) : null;
+      if (!h) { v.unloading = false; v.tasks.shift(); v.tasks.unshift({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }); break; }
       const atSpot = h.tasks[0] && h.tasks[0].t === 'haul';
-      const cap = TOOLS.trailer.levels[S.tools.trailer - 1].cap;
+      const cap = trailerCap();
       if (atSpot && h.load < cap) {
-        const amt = Math.min(4 * dt, v.load, cap - h.load);
+        const amt = Math.min(0.45 * dt, v.load, cap - h.load);
         v.load -= amt; h.load += amt;
         v.unloading = true;
         if (v.load <= 0.001) { v.load = 0; v.unloading = false; v.tasks.shift(); }
@@ -370,17 +536,17 @@ function updateVehicle(v, dt) {
     case 'haul': {
       const fs = S.fields[task.f];
       const j = fs.job;
-      const cap = TOOLS.trailer.levels[S.tools.trailer - 1].cap;
       const finished = !j || j.combineDone;
       if (finished) {
         v.tasks.shift();
         if (j) fs.job = null;
-        if (v.load > 0.001) v.tasks.push({ t: 'goto', x: SILO_POS.x, y: SILO_POS.y, f: -1 }, { t: 'sell' });
-        v.tasks.push({ t: 'goto', x: PARK_SPOTS[v.park].x, y: PARK_SPOTS[v.park].y, f: -1 }, { t: 'finish' });
-      } else if (v.load >= cap - 0.01) {
-        const spot = haulSpot(fieldDef(task.f));
-        v.tasks.unshift({ t: 'goto', x: SILO_POS.x, y: SILO_POS.y, f: -1 }, { t: 'sell' },
-          { t: 'goto', x: spot.x, y: spot.y, f: task.f });
+        if (v.load > 0.001) v.tasks.push({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' });
+        v.tasks.push({ t: 'goto', dest: { k: 'spot' } }, { t: 'finish' });
+      } else if (v.load >= trailerCap() - 0.01) {
+        const c = j && vehById(j.veh);
+        if (!c || !c.unloading) {
+          v.tasks.unshift({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }, { t: 'goto', dest: { k: 'haul', f: task.f } });
+        }
       }
       break;
     }
@@ -401,14 +567,11 @@ function updateVehicle(v, dt) {
     }
     case 'finish': {
       v.tasks.shift();
-      v.busy = false; v.tool = null; v.job = null; v.loc = -1; v.unloading = false;
+      v.busy = false; v.tool = null; v.job = null; v.unloading = false;
       if (v.load > 0) sellLoad(v);
       break;
     }
   }
-}
-function pushUnloadSelf(v) {
-  v.tasks.unshift({ t: 'goto', x: SILO_POS.x, y: SILO_POS.y, f: -1 }, { t: 'sell' });
 }
 
 // ---------- Zeit, Wetter, Wachstum ----------
@@ -513,4 +676,4 @@ function unlockCrop(c) {
 // ---------- Format ----------
 function fmtMoney(v) { return Math.round(v).toLocaleString('de-DE') + ' €'; }
 function fmtT(t) { return t.toFixed(1).replace('.', ',') + ' t'; }
-function fmtHa(h) { return h.toFixed(1).replace('.', ',') + ' ha'; }
+function fmtHa(h) { return h.toFixed(2).replace('.', ',') + ' ha'; }
