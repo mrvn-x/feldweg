@@ -21,7 +21,7 @@ function freshState() {
   fields[0].swath = 25;
   fields[1].s = 'sown'; fields[1].crop = 'weizen'; fields[1].growth = 0.86;
   return {
-    v: 3,
+    v: 4,
     money: START_MONEY,
     earned: 0,
     time: DAY_LEN * (7 / 24),
@@ -29,22 +29,64 @@ function freshState() {
     prices: { weizen: 1, gerste: 1, raps: 1 },
     lastDay: 0,
     drivers: 2,
-    tools: { grubber: 1, seeder: 1, spreader: 0, baler: 0, trailer: 1, combine: 1 },
     crops: { weizen: true, gerste: true, raps: false },
     fields,
-    vehicles: [newVehicle(0, 'tractor', 0), newVehicle(1, 'combine', 1)],
+    vehicles: [],
+    machines: [],
     stats: freshStats(),
     queue: [],
-    nextId: 2,
+    nextId: 1,
     last: Date.now(),
   };
 }
 
-function newVehicle(id, type, park) {
-  const p = PARK_SPOTS[park];
-  return { id, type, park, x: p.x, y: p.y, h: -Math.PI / 2, ax: p.x, ay: p.y + 40, loc: { k: 'spot' },
-    tool: null, load: 0, cargo: null, busy: false, tasks: [], job: null, odo: 0 };
+// Startausstattung: ein Traktor, ein kleiner Mähdrescher, Grubber, Sämaschine, Anhänger
+function starterFleet() {
+  addVehicle('tractor', 0);
+  addVehicle('combine', 0);
+  for (const k of ['grubber', 'seeder', 'trailer']) addMachine(k, 0);
 }
+
+function newVehicle(id, type, sx, m = 0) {
+  return { id, type, m, sx, x: sx, y: PARK_Y, h: -Math.PI / 2, ax: sx, ay: PARK_Y + 40, loc: { k: 'spot' },
+    tool: null, imp: null, load: 0, cargo: null, busy: false, tasks: [], job: null, odo: 0 };
+}
+
+// ---------- Hofplätze ----------
+// freien Abschnitt der Breite w zwischen x0 und x1 suchen (belegt: Liste [a, b])
+function allocX(used, w, x0, x1) {
+  used.sort((p, q) => p[0] - q[0]);
+  let x = x0;
+  for (const [a, b] of used) {
+    if (a - x >= w) break;
+    x = Math.max(x, b);
+  }
+  return x + w <= x1 ? x + w / 2 : null;
+}
+const stallW = (v) => STALL_W[v.type];
+function allocStall(type) {
+  return allocX(S.vehicles.map((v) => [v.sx - stallW(v) / 2, v.sx + stallW(v) / 2]), STALL_W[type], STALL_X0, STALL_X1);
+}
+function allocSlot(kind, m) {
+  return allocX(S.machines.map((o) => [o.x - slotWidth(o.kind, o.m) / 2, o.x + slotWidth(o.kind, o.m) / 2]),
+    slotWidth(kind, m), SLOT_X0, SLOT_X1);
+}
+function addVehicle(type, m) {
+  const sx = allocStall(type);
+  if (sx == null) return null;
+  const v = newVehicle(S.nextId++, type, sx, m);
+  S.vehicles.push(v);
+  return v;
+}
+function addMachine(kind, m) {
+  const x = allocSlot(kind, m);
+  if (x == null) return null;
+  const o = { id: S.nextId++, kind, m, x };
+  S.machines.push(o);
+  return o;
+}
+// Pose des (gedachten) Traktors, der am Gerät hängt: Front nach Süden
+const slotPose = (o) => ({ x: o.x, y: SLOT_HITCH_Y + HITCH, h: Math.PI / 2 });
 
 function save() {
   S.last = Date.now();
@@ -55,11 +97,28 @@ function load() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const d = JSON.parse(raw);
-    if (d.v !== 3) return false;
+    if (d.v !== 3 && d.v !== 4) return false;
     S = d;
+    if (d.v === 3) migrate3();
     S.stats = Object.assign(freshStats(), S.stats || {});
     return true;
   } catch (e) { return false; }
+}
+
+// Spielstand v3 (Werkzeuge mit Stufen) → v4 (einzelne Maschinen, neuer Hof)
+function migrate3() {
+  const t = S.tools || {};
+  const old = S.vehicles || [];
+  S.vehicles = []; S.machines = []; S.nextId = 1;
+  for (const v of old) addVehicle(v.type, v.type === 'combine' ? Math.max(0, (t.combine || 1) - 1) : 0);
+  if (!S.vehicles.some((v) => v.type === 'combine')) addVehicle('combine', 0);
+  for (const k of IMPLEMENTS) if (t[k]) addMachine(k, t[k] - 1);
+  delete S.tools;
+  // laufende Arbeiten verfallen (der Hof wurde umgebaut); Feldpläne bleiben
+  for (const fs of S.fields) { fs.job = null; fs._dirty = true; }
+  S.fields[0].bales = [];
+  for (const q of S.queue) q.wait = null;
+  S.v = 4;
 }
 
 // ---------- Hilfen ----------
@@ -69,11 +128,28 @@ const dayOf = (t) => Math.floor(t / DAY_LEN) + 1;
 const hourOf = (t) => ((t % DAY_LEN) / DAY_LEN) * 24;
 const cropPrice = (c) => CROPS[c].price * S.prices[c];
 const freeDrivers = () => S.drivers - S.vehicles.filter((v) => v.busy).length;
-const toolInUse = (kind) => S.vehicles.some((v) => v.tool === kind);
 const tractorCount = () => S.vehicles.filter((v) => v.type === 'tractor').length;
 const vehById = (id) => S.vehicles.find((v) => v.id === id);
-const tankCap = () => TOOLS.combine.levels[S.tools.combine - 1].tank;
-const trailerCap = () => TOOLS.trailer.levels[S.tools.trailer - 1].cap;
+const machineById = (id) => S.machines.find((o) => o.id === id);
+const machineOf = (v) => (v && v.imp != null ? machineById(v.imp) : null);
+const machineBusy = (o) => S.vehicles.some((v) => v.imp === o.id);
+const machineHitched = (o) => S.vehicles.some((v) => v.imp === o.id && v.tool);
+// besitzt man diese Maschinenart?
+const hasKind = (k) => k === 'combine' ? S.vehicles.some((v) => v.type === 'combine') : k === 'tractor' ? tractorCount() > 0
+  : S.machines.some((o) => o.kind === k);
+const tankCap = (v) => TOOLS.combine.levels[(v && v.m) || 0].tank;
+const trailerCap = (v) => { const o = machineOf(v); return o ? TOOLS.trailer.levels[o.m].cap : 0; };
+// freie Maschine einer Art (größtes Modell zuerst)
+function freeMachine(kind) {
+  let best = null;
+  for (const o of S.machines) if (o.kind === kind && !machineBusy(o) && (!best || o.m > best.m)) best = o;
+  return best;
+}
+function freeCombine() {
+  let best = null;
+  for (const v of S.vehicles) if (v.type === 'combine' && !v.busy && (!best || v.m > best.m)) best = v;
+  return best;
+}
 
 function fieldDesc(fs) {
   if (fs.s === 'sown') return { s: 'sown', crop: fs.crop, stage: growthStage(fs.growth), fert: fs.fert };
@@ -91,15 +167,9 @@ function jobTargetDesc(fs) {
   }
 }
 
-// Arbeitsbreite je Auftrag
-function jobWidth(kind, fs) {
-  if (kind === 'pressen') return fs.swath || 25;
-  const tool = JOBS[kind].tool;
-  return TOOLS[tool].levels[S.tools[tool] - 1].w;
-}
-function jobSpeed(kind) {
-  const tool = JOBS[kind].tool;
-  return TOOLS[tool].levels[S.tools[tool] - 1].v;
+// Modell (Stufe) der Maschine eines Auftrags: Mähdrescher = Fahrzeug, sonst Gerät
+function jobModel(kind, veh, mach) {
+  return TOOLS[JOBS[kind].tool].levels[kind === 'ernten' ? veh.m || 0 : mach.m];
 }
 
 // bearbeitete Fläche bis Strecke dp (Summe der Bahn-Rechtecke)
@@ -156,43 +226,64 @@ function dispatch() {
     if (!fs.plan || !fs.owned || fs.job || S.queue.some((q) => q.f === fi)) return;
     const p = fs.plan;
     if (fs.s === 'stubble') {
-      if (fs.swath && p.press && S.tools.baler) enqueue(fi, 'pressen');
+      if (fs.swath && p.press && hasKind('baler')) enqueue(fi, 'pressen');
       else enqueue(fi, 'grubbern');
     } else if (fs.s === 'cultivated') {
       if (S.crops[p.crop]) enqueue(fi, 'saeen', p.crop);
     } else if (fs.s === 'sown') {
       if (fs.growth >= 1) enqueue(fi, 'ernten');
-      else if (p.fert && !fs.fert && fs.growth < 0.6 && S.tools.spreader) enqueue(fi, 'duengen');
+      else if (p.fert && !fs.fert && fs.growth < 0.6 && hasKind('spreader')) enqueue(fi, 'duengen');
     }
   });
 
   for (const q of [...S.queue]) {
-    if (freeDrivers() <= 0) break;
+    if (freeDrivers() <= 0 || S.time - departT < DEPART_GAP) break;
     const fs = S.fields[q.f];
     const valid = fieldActions(q.f, true).includes(q.kind) && (q.kind !== 'saeen' || S.crops[q.crop]);
     if (!valid) { if (!fs.job) cancelQueued(q.f); continue; }
     const tool = JOBS[q.kind].tool;
-    if (!S.tools[tool] || toolInUse(tool)) { q.wait = `${TOOLS[tool].name} ist unterwegs`; continue; }
-    const veh = S.vehicles.find((v) => !v.busy && (q.kind === 'ernten' ? v.type === 'combine' : v.type === 'tractor'));
-    if (!veh) { q.wait = q.kind === 'ernten' ? 'Mähdrescher ist unterwegs' : 'Kein Traktor frei'; continue; }
+    let veh, mach = null;
+    if (q.kind === 'ernten') {
+      veh = freeCombine();
+      if (!veh) { q.wait = hasKind('combine') ? 'Mähdrescher ist unterwegs' : 'Kein Mähdrescher'; continue; }
+    } else {
+      mach = freeMachine(tool);
+      if (!mach) { q.wait = hasKind(tool) ? `${TOOLS[tool].name} ist unterwegs` : `Kein ${TOOLS[tool].name}`; continue; }
+      veh = S.vehicles.find((v) => !v.busy && v.type === 'tractor');
+      if (!veh) { q.wait = 'Kein Traktor frei'; continue; }
+    }
     const cost = jobCost(q.f, q.kind, q.crop);
     if (S.money < cost) { q.wait = 'Nicht genug Geld'; continue; }
     spend(cost, 'jobs');
     S.queue.splice(S.queue.indexOf(q), 1);
-    startJob(veh, q.f, q.kind, q.crop);
+    startJob(veh, q.f, q.kind, q.crop, mach);
   }
 
   // Abfahrer für laufende Ernten
   S.fields.forEach((fs, fi) => {
     const j = fs.job;
     if (!j || j.kind !== 'ernten' || j.hauler != null || j.workDone) return;
-    if (freeDrivers() <= 0 || !S.tools.trailer || toolInUse('trailer')) return;
-    const veh = S.vehicles.find((v) => !v.busy && v.type === 'tractor');
+    if (freeDrivers() <= 0 || S.time - departT < DEPART_GAP) return;
+    const tr = freeMachine('trailer');
+    const veh = tr && S.vehicles.find((v) => !v.busy && v.type === 'tractor');
     if (!veh) return;
-    veh.busy = true; setTool(veh, 'trailer'); veh.load = 0; veh.cargo = fs.crop; veh.job = fi;
+    veh.busy = true; veh.imp = tr.id; veh.load = 0; veh.cargo = fs.crop; veh.job = fi;
+    departT = S.time;
     j.hauler = veh.id;
-    veh.tasks = [{ t: 'goto', dest: { k: 'haul', f: fi } }, { t: 'haul', f: fi }];
+    veh.tasks = [...hitchTasks(veh), { t: 'goto', dest: { k: 'haul', f: fi } }, { t: 'haul', f: fi }];
   });
+}
+
+// Gerät holen und ankuppeln
+function hitchTasks(v) {
+  return [{ t: 'goto', dest: { k: 'slot', m: v.imp } }, { t: 'hitch', m: v.imp }];
+}
+// zurück zum Hof: Gerät abstellen, dann zum eigenen Stellplatz
+function homeTasks(v) {
+  const list = [];
+  if (v.imp != null) list.push({ t: 'goto', dest: { k: 'slot', m: v.imp } }, { t: 'unhitch', m: v.imp });
+  list.push({ t: 'goto', dest: { k: 'spot' } }, { t: 'finish' });
+  return list;
 }
 
 function setTool(v, tool) {
@@ -203,22 +294,28 @@ function setTool(v, tool) {
   }
 }
 
-function startJob(veh, fi, kind, crop) {
+// Fahrzeuge verlassen den Hof nacheinander, damit sie sich beim Ausparken nicht in die Quere kommen
+const DEPART_GAP = 4;
+let departT = -1e9;
+function startJob(veh, fi, kind, crop, mach) {
+  departT = S.time;
   const fs = S.fields[fi];
   const f = fieldDef(fi);
-  const w = jobWidth(kind, fs);
-  const g = jobGeom(fi, w);
-  fs.job = { kind, crop: crop || fs.crop, w, total: g.total, done: 0, resume: null, veh: veh.id, hauler: null, baleAcc: 0 };
+  const md = jobModel(kind, veh, mach);
+  const w = kind === 'pressen' ? fs.swath || 25 : md.w;
+  const tr = kind === 'pressen';
+  const g = jobGeom(fi, w, tr);
+  fs.job = { kind, tr, crop: crop || fs.crop, w, sp: md.v, total: g.total, done: 0, resume: null, veh: veh.id, hauler: null, baleAcc: 0 };
   veh.busy = true;
   veh.job = fi;
-  setTool(veh, kind === 'ernten' ? null : JOBS[kind].tool);
+  veh.imp = mach ? mach.id : null;
   if (kind === 'grubbern') fs.bales = [];
   if (kind === 'ernten') {
     const c = CROPS[fs.crop];
     fs.harvest = { total: f.ha * c.yield * (fs.fert ? FERT_BONUS : 1) * (0.92 + Math.random() * 0.16) };
     veh.load = 0; veh.cargo = fs.crop;
   }
-  veh.tasks = [{ t: 'goto', dest: { k: 'field', f: fi, to: g.cp[0] } }, { t: 'work', f: fi }];
+  veh.tasks = [...(mach ? hitchTasks(veh) : []), { t: 'goto', dest: { k: 'field', f: fi, to: g.cp[0] } }, { t: 'work', f: fi }];
   emit(`${f.name}: ${JOBS[kind].name} beginnt`);
 }
 
@@ -246,7 +343,7 @@ function finishWork(veh, fi) {
   if (j.kind === 'ernten') {
     j.workDone = true;
     const h = j.hauler != null ? vehById(j.hauler) : null;
-    if (h && veh.load > 0 && veh.load < 0.3 && h.load + veh.load <= trailerCap()) { h.load += veh.load; veh.load = 0; }
+    if (h && veh.load > 0 && veh.load < 0.3 && h.load + veh.load <= trailerCap(h)) { h.load += veh.load; veh.load = 0; }
     if (veh.load > 0.01) {
       if (h) veh.tasks.push({ t: 'waitEscort', f: fi });
       else pushUnload(veh, fi, null);
@@ -256,18 +353,18 @@ function finishWork(veh, fi) {
     fs.job = null;
     emit(`${f.name}: ${JOBS[j.kind].name} fertig`);
   }
-  veh.tasks.push({ t: 'goto', dest: { k: 'spot' } }, { t: 'finish' });
+  veh.tasks.push(...homeTasks(veh));
 }
 
 // Mähdrescher entleeren: zum Abfahrer an der Feldzufahrt oder selbst zum Silo.
 // resumeCp = Feldpunkt, an dem danach weitergearbeitet wird (null = Ende)
-function pushUnload(veh, fi, resumeCp) {
+function pushUnload(veh, fi, resumeCp, lead) {
   const j = S.fields[fi].job;
   const hauler = j && j.hauler != null ? vehById(j.hauler) : null;
   const list = hauler
     ? [{ t: 'waitHauler', f: fi }, { t: 'goto', dest: { k: 'ovl', f: fi } }, { t: 'overload', f: fi }]
     : [{ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }];
-  if (resumeCp) list.push({ t: 'goto', dest: { k: 'field', f: fi, to: resumeCp } });
+  if (resumeCp) list.push({ t: 'goto', dest: { k: 'field', f: fi, to: resumeCp, lead } });
   veh.tasks.splice(resumeCp ? 0 : veh.tasks.length, 0, ...list);
 }
 
@@ -291,7 +388,8 @@ function startEscort(h, fi, g, cl) {
   const a = cl.L.ua - ESCORT_GAP;
   const bEdge = sgn > 0 ? g.hw : g.B - g.hw;
   j.escort = { h: h.id, i: cl.i, a, sgn, on: false };
-  h.tasks.unshift({ t: 'goto', dest: { k: 'field', f: fi, to: g.L2c(a, bEdge) } }, { t: 'escort', f: fi });
+  // etwas in den geernteten Streifen hinein, damit der Abfahrer gerade auf der Spur ankommt
+  h.tasks.unshift({ t: 'goto', dest: { k: 'field', f: fi, to: g.L2c(a, bEdge + sgn * 24) } }, { t: 'escort', f: fi });
 }
 
 function earn(v) { S.money += v; S.earned += v; }
@@ -318,13 +416,51 @@ function sellLoad(veh) {
 function fieldRouteParams(fi) {
   const j = S.fields[fi].job;
   if (!j) return { hw: HEADLAND_MIN, q: HEADLAND_MIN / 2 };
-  const g = jobGeom(fi, j.w);
+  const g = jobGeom(fi, j.w, j.tr);
   const ringsDone = g.rings.filter((r) => r.d1 <= j.done + 0.5).length;
   const q = ringsDone >= g.n ? g.hw / 2 : g.rings[Math.max(0, ringsDone - 1)].c;
   return { hw: g.hw, q };
 }
 
 const roadEdge = (side) => ROAD_X + side * ROAD_HALF;   // side: -1 = westlich, +1 = östlich
+// Fahrspuren auf dem Hof (Rechtsverkehr)
+const HOF_W = YARD_Y - LANE_O, HOF_E = YARD_Y + LANE_O;      // Hofgasse nach Westen / Osten
+const BACK_W = BACK_Y - LANE_O, BACK_E = BACK_Y + LANE_O;    // Hinterweg nach Westen / Osten
+const AISLE_S = AISLE_X - LANE_O, AISLE_N = AISLE_X + LANE_O; // Gasse nach Süden / Norden
+const HITCH_GAP = 4;                                          // rückwärts bis kurz vors Gerät, Rest beim Ankuppeln
+
+// Wege innerhalb des Hofs; null = über den Feldweg
+function yardRoute(v, loc, dest) {
+  const yk = (k) => k === 'spot' || k === 'silo' || k === 'slot';
+  if (!yk(loc.k) || !yk(dest.k)) return null;
+  if (loc.k === dest.k && (loc.k !== 'slot' || loc.m === dest.m)) return [];
+  const fw = (pts, r = 22) => ({ pts: smooth([[v.x, v.y], ...pts], r), rev: false });
+  if (loc.k === 'spot' && dest.k === 'slot') {
+    // rückwärts raus (Front nach Westen), Runde über Gasse und Hinterweg, rückwärts ans Gerät
+    const o = machineById(dest.m), sx = v.sx, py = SLOT_HITCH_Y + HITCH + HITCH_GAP;
+    const a = { pts: smooth([[v.x, v.y], [sx, HOF_W], [sx + 34, HOF_W]], 22), rev: true };
+    const b = { pts: smooth([[sx + 34, HOF_W], [AISLE_S, HOF_W], [AISLE_S, BACK_E], [o.x + 50, BACK_E]], 22), rev: false };
+    const c = { pts: smooth([[o.x + 50, BACK_E], [o.x, BACK_E], [o.x, py]], 24), rev: true };
+    return [a, b, c];
+  }
+  if (loc.k === 'slot' && dest.k === 'spot' && !v.tool) {
+    // nach dem Abkuppeln: nach Süden, Hinterweg nach Westen, Gasse nach Norden, Hofgasse nach Osten, in den Stellplatz
+    return [fw([[v.x, BACK_W], [AISLE_N, BACK_W], [AISLE_N, HOF_E], [v.sx, HOF_E], [v.sx, PARK_Y]], 20)];
+  }
+  if (loc.k === 'silo' && dest.k === 'spot') return [fw([[v.sx, HOF_W], [v.sx, PARK_Y]])];
+  if (loc.k === 'silo' && dest.k === 'slot') {
+    const o = machineById(dest.m);
+    if (o.x <= SILO_POS.x - 34) return [fw([[o.x, HOF_W], [o.x, SLOT_HITCH_Y + HITCH]], 30)];
+  }
+  return null;
+}
+
+// Weg im Feld zum Ziel; mit dest.lead kommt das Fahrzeug in Arbeitsrichtung am Ziel an
+function toField(fi, hw, q, from, dest) {
+  const r = fieldRoute(fi, hw, q, from, dest.lead || dest.to);
+  if (dest.lead) r.push(dest.to);
+  return r;
+}
 
 function planRoute(v, dest) {
   const loc = v.loc || { k: 'spot' };
@@ -335,13 +471,13 @@ function planRoute(v, dest) {
   // --- gleicher Ort ---
   if (loc.k === 'field' && dest.k === 'field' && loc.f === dest.f) {
     const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
-    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), dest.to).map(([u, vv]) => c2w(f, u, vv)));
+    add(toField(loc.f, hw, q, w2c(f, v.x, v.y), dest).map(([u, vv]) => c2w(f, u, vv)));
     return [{ pts: smooth(fwd, 14), rev: false }];
   }
   if (loc.k === 'field' && dest.k === 'ovl' && loc.f === dest.f) {
     const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
-    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [0, f.h / 2]).map(([u, vv]) => c2w(f, u, vv)));
-    add([[f.xv, f.ey]]);
+    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [Math.min(34, q), f.h / 2]).map(([u, vv]) => c2w(f, u, vv)));
+    add([c2w(f, 0, f.h / 2), [f.xv, f.ey]]);
     return [{ pts: smooth(fwd, 14), rev: false }];
   }
   if (loc.k === 'ovl' && dest.k === 'field' && loc.f === dest.f) {
@@ -350,27 +486,26 @@ function planRoute(v, dest) {
     const back = [q, f.h / 2 + 34 * s];
     legs.push({ pts: smooth([[v.x, v.y], c2w(f, q, f.h / 2), c2w(f, back[0], back[1])], 22), rev: true });
     const p = c2w(f, back[0], back[1]);
-    const pts = [p, ...fieldRoute(loc.f, hw, q, back, dest.to).map(([u, vv]) => c2w(f, u, vv))];
+    const pts = [p, ...toField(loc.f, hw, q, back, dest).map(([u, vv]) => c2w(f, u, vv))];
     legs.push({ pts: smooth(pts, 14), rev: false });
     return legs;
   }
-  if (loc.k === dest.k && (loc.k === 'spot' || loc.k === 'silo')) return [];
-  if (loc.k === 'silo' && dest.k === 'spot') {
-    const sx = PARK_SPOTS[v.park].x;
-    add(smooth([[SILO_POS.x, YARD_Y - LANE_O], [sx, YARD_Y - LANE_O], [sx, PARK_Y]], 44));
-    return [{ pts: smooth(fwd, 14), rev: false }];
-  }
+  const yard = yardRoute(v, loc, dest);
+  if (yard) return yard;
 
   // --- Ausfahrt ---
   if (loc.k === 'spot') {
-    const sx = PARK_SPOTS[v.park].x;
-    legs.push({ pts: smooth([[v.x, v.y], [sx, YARD_Y + LANE_O], [sx - 60, YARD_Y + LANE_O]], 40), rev: true });
+    // rückwärts aus dem Stellplatz, Front nach Osten, dann auf der Hofgasse zum Weg
+    const sx = v.sx;
+    legs.push({ pts: smooth([[v.x, v.y], [sx, HOF_E], [sx - 34, HOF_E]], 22), rev: true });
     fwd.length = 0;
-    add([[sx - 60, YARD_Y + LANE_O], [roadEdge(-1), YARD_Y + LANE_O]]);
+    add([[sx - 34, HOF_E], [roadEdge(-1), HOF_E]]);
+  } else if (loc.k === 'slot') {
+    // mit Gerät nach Süden aus der Reihe, links auf den Hinterweg
+    add(smooth([[v.x, v.y], [v.x, BACK_E], [roadEdge(-1), BACK_E]], 22).slice(1));
   } else if (loc.k === 'silo') {
-    const X = SILO_POS.x, Y = YARD_Y - LANE_O;
-    add(spline([[X, Y], [X - 30, Y + 3], [X - 48, Y + 26], [X - 32, Y + 50], [X - 4, Y + 46], [X + 16, Y + 26], [X + 46, YARD_Y + LANE_O]], 6).slice(1));
-    add([[roadEdge(-1), YARD_Y + LANE_O]]);
+    // Runde über die Gasse und den Hinterweg
+    add(smooth([[v.x, v.y], [AISLE_S, HOF_W], [AISLE_S, BACK_E], [roadEdge(-1), BACK_E]], 22).slice(1));
   } else if (loc.k === 'field') {
     const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
     add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [0, f.h / 2 + LANE_O * f.dA]).map(([u, vv]) => c2w(f, u, vv)));
@@ -380,24 +515,26 @@ function planRoute(v, dest) {
     add([[f.xv + f.dA * 12, f.ey + LANE_O * f.dA], [roadEdge(-f.dA), f.ey + LANE_O * f.dA]]);
   } else if (loc.k === 'haul') {
     const f = FIELDS[loc.f];
-    const y = f.ey + 104;
+    const y = f.ey + 116;
     add(smooth([[v.x, v.y], [f.xv, y], [ROAD_X + LANE_O, y], [ROAD_X + LANE_O, y - 30]], 24).slice(1));
   }
 
   // --- Einfahrt (Punkte ab der Wegkante) ---
   let ent;
   if (dest.k === 'spot') {
-    const sx = PARK_SPOTS[v.park].x;
-    ent = [[roadEdge(-1), YARD_Y - LANE_O], ...smooth([[SILO_POS.x, YARD_Y - LANE_O], [sx, YARD_Y - LANE_O], [sx, PARK_Y]], 44)];
+    ent = smooth([[roadEdge(-1), HOF_W], [v.sx, HOF_W], [v.sx, PARK_Y]], 22);
   } else if (dest.k === 'silo') {
-    ent = [[roadEdge(-1), YARD_Y - LANE_O], [SILO_POS.x, YARD_Y - LANE_O]];
+    ent = [[roadEdge(-1), HOF_W], [SILO_POS.x, HOF_W]];
+  } else if (dest.k === 'slot') {
+    const o = machineById(dest.m);
+    ent = smooth([[roadEdge(-1), HOF_W], [o.x, HOF_W], [o.x, SLOT_HITCH_Y + HITCH]], 30);
   } else if (dest.k === 'field') {
     const f = FIELDS[dest.f], { hw, q } = fieldRouteParams(dest.f);
     ent = [[roadEdge(-f.dA), f.ey - LANE_O * f.dA],
-      ...fieldRoute(dest.f, hw, q, [0, f.h / 2 - LANE_O * f.dA], dest.to).map(([u, vv]) => c2w(f, u, vv))];
+      ...toField(dest.f, hw, q, [0, f.h / 2 - LANE_O * f.dA], dest).map(([u, vv]) => c2w(f, u, vv))];
   } else if (dest.k === 'haul') {
     const f = FIELDS[dest.f];
-    ent = smooth([[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey + 70]], 16);
+    ent = smooth([[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey + 84]], 16);
   } else if (dest.k === 'ovl') {
     const f = FIELDS[dest.f];
     ent = [[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey]];
@@ -485,19 +622,117 @@ function mustYield(v, rev, dt) {
   return false;
 }
 
+// Lenkung wie ein echtes Fahrzeug: der Drehpunkt (Hinterachse beim Traktor, Vorderachse beim
+// hinterradgelenkten Mähdrescher) folgt einem Zielpunkt auf dem Weg, mit begrenztem Wendekreis.
+const DBG = { snaps: 0, last: null };
+const TURN_R = { tractor: 19, combine: 21 };
+const PIVOT = { tractor: -5, combine: 9 };
+function angDiff(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+
+function steerStep(v, P, task, rev, ds) {
+  const po = PIVOT[v.type] || 0, R = (TURN_R[v.type] || 19) + (v.tool && TRAILED[v.tool] ? 4 : 0);
+  // Fortschritt: nächster Wegpunkt zur Fahrzeugmitte (lokal gesucht)
+  let best = task.d, bd = 1e9;
+  const s0 = Math.max(0, task.d - 3), s1 = Math.min(P.len, task.d + ds + 12);
+  for (let s = s0; s <= s1 + 1; s += 1) {
+    const p = pathPoint(P, Math.min(s, s1));
+    const dd = (p[0] - v.x) ** 2 + (p[1] - v.y) ** 2;
+    if (dd < bd) { bd = dd; best = Math.min(s, s1); }
+  }
+  task.d = Math.max(task.d, best);
+  const he = rev ? v.h + Math.PI : v.h;
+  let px = v.x + Math.cos(v.h) * po, py = v.y + Math.sin(v.h) * po;
+  const Ld = clamp(10 + Math.abs(ds) * 4, 12, 22);
+  let st = task.d + Ld, tx, ty;
+  if (st <= P.len) [tx, ty] = pathPoint(P, st);
+  else {
+    const e = pathPoint(P, P.len), q = pathPoint(P, Math.max(0, P.len - 2));
+    const L = Math.hypot(e[0] - q[0], e[1] - q[1]) || 1;
+    tx = e[0] + (e[0] - q[0]) / L * (st - P.len); ty = e[1] + (e[1] - q[1]) / L * (st - P.len);
+  }
+  const alpha = angDiff(Math.atan2(ty - py, tx - px) - he);
+  const dist = Math.max(4, Math.hypot(tx - px, ty - py));
+  let k;
+  // Ziel liegt hinten: voll einschlagen und wenden (Richtung merken, damit es nicht hin- und herpendelt)
+  if (Math.abs(alpha) > Math.PI / 2) {
+    if (!task.us) task.us = Math.sign(alpha) || 1;
+    k = task.us / R;
+  } else { task.us = 0; k = clamp((2 * Math.sin(alpha)) / dist, -1 / R, 1 / R); }
+  const dth = k * ds;
+  px += Math.cos(he + dth / 2) * ds; py += Math.sin(he + dth / 2) * ds;
+  const h = (rev ? he + dth - Math.PI : he + dth);
+  setPose(v, px - Math.cos(h) * po, py - Math.sin(h) * po, angDiff(h));
+  return Math.abs(k) * R;   // 0..1: wie stark eingeschlagen
+}
+
+// Liegt der Weg hinter dem Fahrzeug, setzt es erst im Bogen zurück (ohne Anhänger), statt eine weite Schleife zu fahren
+function addReverseStart(v, legs, dest) {
+  const L0 = legs[0];
+  if (!L0 || L0.rev || (v.tool && TRAILED[v.tool])) return legs;
+  const P = makePath(L0.pts);
+  if (P.len < 8) return legs;
+  const t = pathPoint(P, Math.min(P.len, 28));
+  const th = angDiff(Math.atan2(t[1] - v.y, t[0] - v.x) - v.h);
+  const R = (TURN_R[v.type] || 19) + 2, sg = Math.sign(th) || 1;
+  // vorwärts erreichbar, wenn der Punkt außerhalb des Wendekreises auf seiner Seite liegt
+  const cx = v.x - Math.sin(v.h) * R * sg, cy = v.y + Math.cos(v.h) * R * sg;
+  if (Math.abs(th) < 1.9 && Math.hypot(t[0] - cx, t[1] - cy) > R * 1.1) return legs;
+  let x = v.x, y = v.y, m = v.h + Math.PI;
+  const pts = [[x, y]];
+  // zurücksetzen, bis der Punkt vorwärts gut erreichbar ist (höchstens ~150°)
+  for (let a = 0; a < 2.6; a += 0.1) {
+    x += Math.cos(m) * R * 0.1; y += Math.sin(m) * R * 0.1; m += sg * 0.1;
+    pts.push([x, y]);
+    const h = m - Math.PI, rel = angDiff(Math.atan2(t[1] - y, t[0] - x) - h);
+    const ccx = x - Math.sin(h) * R * Math.sign(rel || 1), ccy = y + Math.cos(h) * R * Math.sign(rel || 1);
+    if (a > 0.5 && Math.abs(rel) < 1.2 && Math.hypot(t[0] - ccx, t[1] - ccy) > R * 1.15) break;
+  }
+  // vom Ende des Rückwärtsbogens neu planen
+  const keep = { x: v.x, y: v.y, h: v.h };
+  v.x = x; v.y = y; v.h = m - Math.PI;
+  const rest = planRoute(v, dest);
+  Object.assign(v, keep);
+  return [{ pts, rev: true }, ...rest];
+}
+
 function driveStep(v, task, dt) {
-  if (!task.legs) { task.legs = planRoute(v, task.dest); task.li = 0; task.d = 0; }
+  if (!task.legs) { task.legs = addReverseStart(v, planRoute(v, task.dest), task.dest); task.li = 0; task.d = 0; task.lag = 0; }
   if (task.li >= task.legs.length) return true;
   const leg = task.legs[task.li];
   const P = legPath(leg);
   let sp = leg.rev ? REVERSE_SPEED : v.type === 'combine' ? COMBINE_ROAD_SPEED : ROAD_SPEED;
   if (!leg.rev && inField(v.x, v.y, 2)) sp *= 0.55;
+  if (v.tool && TRAILED[v.tool] && !leg.rev) sp *= 0.85;
+  // in Kurven langsamer
+  if (task.steer) sp *= 1 - 0.4 * task.steer;
   if (mustYield(v, leg.rev, dt)) return false;
-  task.d = Math.min(P.len, task.d + sp * dt);
-  const p = pathPose(P, task.d);
-  setPose(v, p.x, p.y, leg.rev ? p.h + Math.PI : p.h);
-  if (task.d >= P.len - 1e-6) { task.li++; task.d = 0; }
-  return task.li >= task.legs.length;
+  const prevD = task.d;
+  task.steer = steerStep(v, P, task, leg.rev, sp * dt);
+  // Ende des Abschnitts erreicht?
+  const end = pathPoint(P, P.len);
+  const toEnd = Math.hypot(end[0] - v.x, end[1] - v.y);
+  const q = pathPoint(P, Math.max(0, P.len - 3));
+  const qd = Math.hypot(end[0] - q[0], end[1] - q[1]) || 1;
+  const past = ((v.x - end[0]) * (end[0] - q[0]) + (v.y - end[1]) * (end[1] - q[1])) / qd;   // > 0: über das Ende hinaus
+  if (toEnd < 2.5 || (task.d >= P.len - 0.5 && toEnd < 6) || (task.d > P.len - 12 && past > -0.5 && toEnd < 12)) {
+    let eh = Math.atan2(end[1] - q[1], end[0] - q[0]) + (leg.rev ? Math.PI : 0);
+    const dh = angDiff(eh - v.h);
+    setPose(v, end[0], end[1], Math.abs(dh) < 0.35 ? eh : v.h);
+    task.li++; task.d = 0; task.lag = 0; task.steer = 0;
+    return task.li >= task.legs.length;
+  }
+  // Sicherheitsnetz: kommt das Fahrzeug nicht voran (z. B. Ziel unerreichbar eng), wird es nachgeführt
+  task.lag = task.d - prevD < sp * dt * 0.2 ? (task.lag || 0) + dt : 0;
+  const onPath = pathPoint(P, task.d);
+  if (task.lag > (task.us ? 8 : 3) || Math.hypot(onPath[0] - v.x, onPath[1] - v.y) > (task.us ? 75 : 48)) {
+    task.lag = 0;
+    DBG.snaps++; DBG.last = [v.type, task.dest.k, Math.round(v.x), Math.round(v.y), task.li, leg.rev, Math.round(task.d), Math.round(P.len), task.lag > 3 ? 'lag' : 'off'];
+    if (DBG.log) DBG.log.push(DBG.last);
+    task.d = Math.min(P.len, task.d + sp * dt);
+    const p = pathPose(P, task.d);
+    setPose(v, p.x, p.y, leg.rev ? p.h + Math.PI : p.h);
+  }
+  return false;
 }
 
 function updateVehicle(v, dt) {
@@ -507,7 +742,7 @@ function updateVehicle(v, dt) {
   switch (task.t) {
     case 'goto': {
       if (driveStep(v, task, dt)) {
-        v.loc = { k: task.dest.k, f: task.dest.f };
+        v.loc = { k: task.dest.k, f: task.dest.f, m: task.dest.m };
         v.tasks.shift();
       }
       break;
@@ -515,21 +750,23 @@ function updateVehicle(v, dt) {
     case 'work': {
       const fs = S.fields[task.f];
       const j = fs.job;
-      const g = jobGeom(task.f, j.w);
+      const g = jobGeom(task.f, j.w, j.tr);
       if (j.resume != null) { j.done = j.resume; j.resume = null; }
-      let speed = jobSpeed(j.kind) * (j.kind === 'ernten' ? wx.work : 1);
-      if (inTurn(g, j.done)) {
+      let speed = j.sp * (j.kind === 'ernten' ? wx.work : 1);
+      if (inRev(g, j.done + 0.5)) speed = Math.min(speed, REVERSE_SPEED);
+      else if (inTurn(g, j.done)) {
         speed *= 0.6;
         if (mustYield(v, false, dt)) break;
       }
       const prev = j.done;
+      if (DBG.log) { const p0 = workPose(g, prev); const jd = Math.hypot(p0.x - v.x, p0.y - v.y); if (jd > (DBG.wj || 0)) DBG.wj = jd; }
       let nd = Math.min(g.total, prev + speed * dt);
       let unloadAt = null;
       v.waitTank = false;
       if (j.kind === 'ernten' && j.hauler != null && combineLane(g, prev)) {
         // Abfahrer kommt aufs Feld: bei vollem Tank warten, mit Abfahrer daneben nicht in die Wende
         const cl = combineLane(g, prev);
-        if (v.load >= tankCap() - 0.005 && cl.into > 60) { nd = prev; v.waitTank = true; }
+        if (v.load >= tankCap(v) - 0.005 && cl.into > 60) { nd = prev; v.waitTank = true; }
         const e = j.escort, last = g.lanes.length - 1;
         // mit Abfahrer daneben nicht in die Wende; in der letzten Bahn erst leer überladen.
         // Gewartet wird vor dem Vorgewende, damit der Abfahrer dort vorbeikommt.
@@ -543,7 +780,7 @@ function updateVehicle(v, dt) {
         const m = g.marks.find((mk) => mk.d > prev && mk.d <= nd && !(mk.kind === 'lane' && j.hauler != null));
         if (m) {
           const next = fs.harvest.total * (m.area / segArea(g));
-          const cap = tankCap();
+          const cap = tankCap(v);
           const projected = v.load + (fs.harvest.total * (workedArea(g, m.d + PAINT_OFF.ernten) - workedArea(g, prev + PAINT_OFF.ernten)) / segArea(g));
           if (projected > cap * 0.2 && projected + next > cap * 1.05) { nd = m.d; unloadAt = m; }
         }
@@ -551,7 +788,7 @@ function updateVehicle(v, dt) {
         v.load += fs.harvest.total * (workedArea(g, nd + off) - workedArea(g, prev + off)) / segArea(g);
       }
       j.done = nd;
-      const p = pathPose(g.path, nd);
+      const p = workPose(g, nd);
       setPose(v, p.x, p.y, p.h);
       if (j.kind === 'pressen' && !inTurn(g, nd)) {
         j.baleAcc += nd - prev;
@@ -578,7 +815,7 @@ function updateVehicle(v, dt) {
         v.tasks.splice(0, 2, { t: 'goto', dest: { k: 'silo' } }, { t: 'sell' });
         break;
       }
-      if (h.tasks[0] && h.tasks[0].t === 'haul' && h.load < trailerCap() - 0.3) v.tasks.shift();
+      if (h.tasks[0] && h.tasks[0].t === 'haul' && h.load < trailerCap(h) - 0.3) v.tasks.shift();
       break;
     }
     case 'overload': {
@@ -587,7 +824,7 @@ function updateVehicle(v, dt) {
       const h = j && j.hauler != null ? vehById(j.hauler) : null;
       if (!h) { v.unloading = false; v.tasks.shift(); v.tasks.unshift({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }); break; }
       const atSpot = h.tasks[0] && h.tasks[0].t === 'haul';
-      const cap = trailerCap();
+      const cap = trailerCap(h);
       if (atSpot && h.load < cap) {
         const amt = Math.min(0.45 * dt, v.load, cap - h.load);
         v.load -= amt; h.load += amt;
@@ -604,13 +841,13 @@ function updateVehicle(v, dt) {
         v.tasks.shift();
         if (j) { if (j.escort) j.escort = null; fs.job = null; }
         if (v.load > 0.001) v.tasks.push({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' });
-        v.tasks.push({ t: 'goto', dest: { k: 'spot' } }, { t: 'finish' });
+        v.tasks.push(...homeTasks(v));
         break;
       }
       const c = vehById(j.veh);
-      const cap = trailerCap(), tank = tankCap();
+      const cap = trailerCap(v), tank = tankCap(c);
       if (c && j.escort == null && v.load < cap - 0.3) {
-        const g = jobGeom(task.f, j.w);
+        const g = jobGeom(task.f, j.w, j.tr);
         const cl = combineLane(g, j.done);
         const ct = c.tasks[0];
         const ready = ct && (ct.t === 'work' || ct.t === 'waitEscort') && cl;
@@ -619,7 +856,7 @@ function updateVehicle(v, dt) {
         if (want && (cl.rem >= 140 || j.workDone || ((c.load >= tank * 0.9 || lastLane) && cl.rem > 20))) { startEscort(v, task.f, g, cl); break; }
       }
       // zum Silo, wenn voll – oder schon gut gefüllt, und der Rest der Ernte passt nicht mehr hinein
-      const g = jobGeom(task.f, j.w);
+      const g = jobGeom(task.f, j.w, j.tr);
       const rest = fs.harvest.total * (1 - workedArea(g, j.done) / segArea(g)) + (c ? c.load : 0);
       if (j.escort == null && !(c && c.unloading) &&
           (v.load >= cap - 0.3 || (v.load >= cap * 0.6 && v.load + rest > cap && c && c.load < 0.25 * tank && !j.workDone))) {
@@ -633,7 +870,7 @@ function updateVehicle(v, dt) {
       const e = j && j.escort;
       const c = j && vehById(j.veh);
       if (!e || !c) { if (j) j.escort = null; if (c) c.unloading = false; v.tasks.shift(); break; }
-      const f = FIELDS[task.f], g = jobGeom(task.f, j.w);
+      const f = FIELDS[task.f], g = jobGeom(task.f, j.w, j.tr);
       if (!j.workDone && combineLane(g, j.done).i !== e.i) { c.unloading = false; j.escort = null; v.tasks.shift(); break; }
       const toB = (x, y) => { const [u, vv] = w2c(f, x, y); return g.hz ? u : vv; };
       const bc = toB(c.x, c.y), bh = toB(v.x, v.y);
@@ -647,7 +884,7 @@ function updateVehicle(v, dt) {
       while (dh > Math.PI) dh -= 2 * Math.PI;
       while (dh < -Math.PI) dh += 2 * Math.PI;
       setPose(v, x, y, v.h + dh * Math.min(1, dt * 5));
-      const cap = trailerCap();
+      const cap = trailerCap(v);
       if (Math.abs(bt - nb) < 10 && c.load > 0.001 && v.load < cap) {
         const amt = Math.min(0.6 * dt, c.load, cap - v.load);
         c.load -= amt; v.load += amt;
@@ -680,9 +917,43 @@ function updateVehicle(v, dt) {
       v.tasks.shift();
       break;
     }
+    case 'pause': {
+      task.w = (task.w || 0) + dt;
+      if (task.w >= task.s) v.tasks.shift();
+      break;
+    }
+    case 'hitch': {
+      // rückwärts die letzten Zentimeter heran, kurz ankuppeln, dann hängt das Gerät dran
+      const o = machineById(task.m);
+      if (!o) { v.imp = null; v.tasks.shift(); break; }
+      const P = slotPose(o);
+      task.w = (task.w || 0) + dt;
+      if (!task.s) task.s = { x: v.x, y: v.y, h: v.h };
+      const k = Math.min(1, task.w / 0.8), e = k * k * (3 - 2 * k);
+      setPose(v, task.s.x + (P.x - task.s.x) * e, task.s.y + (P.y - task.s.y) * e, task.s.h + angDiff(P.h - task.s.h) * e);
+      v.coupling = task.w < 1.3;
+      if (task.w >= 1.3) { v.coupling = false; setTool(v, o.kind); v.loc = { k: 'slot', m: o.id }; v.tasks.shift(); }
+      break;
+    }
+    case 'unhitch': {
+      // Gerät gerade auf seinen Platz stellen, abkuppeln
+      const o = machineById(task.m);
+      task.w = (task.w || 0) + dt;
+      if (!task.s) task.s = { x: v.x, y: v.y, h: v.h };
+      const P = o ? slotPose(o) : task.s;
+      const k = Math.min(1, task.w / 0.6), e = k * k * (3 - 2 * k);
+      setPose(v, task.s.x + (P.x - task.s.x) * e, task.s.y + (P.y - task.s.y) * e, task.s.h + angDiff(P.h - task.s.h) * e);
+      if (task.w >= 0.6 && v.tool && TRAILED[v.tool]) {
+        // Anhänger exakt ausrichten
+        v.ax = P.x - Math.cos(P.h) * (HITCH + TRAIL_LB[v.tool]); v.ay = P.y - Math.sin(P.h) * (HITCH + TRAIL_LB[v.tool]);
+      }
+      v.coupling = task.w < 1.3;
+      if (task.w >= 1.3) { v.coupling = false; v.tool = null; v.imp = null; v.load = 0; v.tasks.shift(); }
+      break;
+    }
     case 'finish': {
       v.tasks.shift();
-      v.busy = false; v.tool = null; v.job = null; v.unloading = false;
+      v.busy = false; v.tool = null; v.imp = null; v.job = null; v.unloading = false;
       if (v.load > 0) sellLoad(v);
       break;
     }
@@ -756,24 +1027,46 @@ function buyField(fi) {
   return true;
 }
 
-function toolUpgradeCost(kind) {
-  const lv = S.tools[kind];
-  const L = TOOLS[kind].levels;
-  return lv < L.length ? L[lv].price : null;
+// Maschinen kaufen und verkaufen. kind = Geräteart, 'combine' oder 'tractor'
+function machinePrice(kind, m) { return kind === 'tractor' ? TRACTOR_PRICE : TOOLS[kind].levels[m].price; }
+function canPlace(kind, m) {
+  if (kind === 'tractor' || kind === 'combine') return allocStall(kind) != null;
+  return allocSlot(kind, m) != null;
 }
-function buyTool(kind) {
-  const c = toolUpgradeCost(kind);
-  if (c == null || S.money < c || toolInUse(kind)) return false;
+function buyMachine(kind, m) {
+  const c = machinePrice(kind, m);
+  if (S.money < c || !canPlace(kind, m)) return false;
   spend(c, 'machines');
-  S.tools[kind]++;
+  if (kind === 'tractor' || kind === 'combine') addVehicle(kind, m);
+  else addMachine(kind, m);
+  emit(`${kind === 'tractor' ? 'Traktor' : TOOLS[kind].name}${kind === 'tractor' ? '' : ' ' + modelName(kind, m)} gekauft`, 'good');
   return true;
 }
-function buyTractor() {
-  const c = tractorPrice(tractorCount());
-  const spot = S.vehicles.length;
-  if (S.money < c || spot >= PARK_SPOTS.length) return false;
-  spend(c, 'machines');
-  S.vehicles.push(newVehicle(S.nextId++, 'tractor', spot));
+// Mindestausstattung, damit das Spiel weiterläuft
+const KEEP_ONE = ['tractor', 'combine', 'grubber', 'seeder', 'trailer'];
+function countKind(kind) {
+  return kind === 'tractor' || kind === 'combine' ? S.vehicles.filter((v) => v.type === kind).length
+    : S.machines.filter((o) => o.kind === kind).length;
+}
+// Verkauf: id eines Fahrzeugs (Traktor/Mähdrescher) oder Geräts
+function sellInfo(isVeh, id) {
+  const it = isVeh ? vehById(id) : machineById(id);
+  if (!it) return null;
+  const kind = isVeh ? it.type : it.kind;
+  const value = Math.round(machinePrice(kind, it.m || 0) * SELL_SHARE);
+  let why = null;
+  if (isVeh ? it.busy : machineBusy(it)) why = 'im Einsatz';
+  else if (KEEP_ONE.includes(kind) && countKind(kind) <= 1) why = 'wird gebraucht';
+  return { it, kind, value, why };
+}
+function sellMachine(isVeh, id) {
+  const si = sellInfo(isVeh, id);
+  if (!si || si.why) return false;
+  if (isVeh) S.vehicles.splice(S.vehicles.indexOf(si.it), 1);
+  else S.machines.splice(S.machines.indexOf(si.it), 1);
+  earn(si.value);
+  S.earned -= si.value;   // Verkauf zählt nicht als Einnahme
+  emit(`Verkauft: +${fmtMoney(si.value)}`, 'money');
   return true;
 }
 function hireDriver() {

@@ -132,7 +132,7 @@ function updateFieldCanvases() {
       const base = fs.owned ? fieldDesc(fs) : DECOR[i % DECOR.length];
       paintLocal(i, base, 0, 0, f.w, f.h);
       if (j) {
-        const g = jobGeom(i, j.w), dp = jobPaintDist(j), t = jobTargetDesc(fs);
+        const g = jobGeom(i, j.w, j.tr), dp = jobPaintDist(j), t = jobTargetDesc(fs);
         for (const s of g.segs) if (dp > s.d0) paintSegStrip(i, s, t, 0, segSpan(s, dp));
         R.painted[i] = dp;
       } else R.painted[i] = null;
@@ -141,7 +141,7 @@ function updateFieldCanvases() {
       const dp = jobPaintDist(j);
       const prev = R.painted[i] == null ? -1e9 : R.painted[i];
       if (dp !== prev) {
-        const g = jobGeom(i, j.w), t = jobTargetDesc(fs);
+        const g = jobGeom(i, j.w, j.tr), t = jobTargetDesc(fs);
         for (const s of g.segs) {
           if (dp <= s.d0 || prev >= s.d1) continue;
           paintSegStrip(i, s, t, Math.max(0, segSpan(s, prev) - 1), segSpan(s, dp));
@@ -165,10 +165,15 @@ function darkness() {
   return a;
 }
 
-function toolLevelW(kind) { return TOOLS[kind].levels[Math.max(0, S.tools[kind] - 1)].w || 0; }
+// Sprite eines Geräts (o = Maschine), load = Füllstand 0..1 beim Anhänger
+function machineSprite(o, load = 0) {
+  if (o.kind === 'trailer') return toolSprite('trailer', 0, load, o.m + 1);
+  if (o.kind === 'baler') return toolSprite('baler', 0);
+  return toolSprite(o.kind, o.kind === 'spreader' ? 0 : TOOLS[o.kind].levels[o.m].w || 0);
+}
 function trailerSpriteFor(v) {
-  if (v.tool === 'trailer') return toolSprite('trailer', 0, v.load / trailerCap(), S.tools.trailer);
-  return toolSprite('baler', 0);
+  const o = machineOf(v) || { kind: v.tool, m: 0 };
+  return machineSprite(o, v.tool === 'trailer' ? v.load / (trailerCap(v) || 1) : 0);
 }
 
 // Liste der Zeichenteile eines Fahrzeugs: [sprite, x, y, winkel, ox, oy]
@@ -176,7 +181,7 @@ function vehicleParts(v) {
   const parts = [];
   const fr = Math.floor((v.odo || 0) / 3) % 2;
   if (v.type === 'combine') {
-    const lv = TOOLS.combine.levels[S.tools.combine - 1];
+    const lv = TOOLS.combine.levels[v.m || 0];
     const sp = combineSprite(lv.w, fr);
     parts.push([sp, v.x, v.y, v.h, -23, -Math.floor(sp.height / 2), 'combine']);
     return parts;
@@ -186,7 +191,7 @@ function vehicleParts(v) {
     parts.push([ts, v.ax, v.ay, trailerHeading(v), -ts.ax, -Math.floor(ts.height / 2)]);
   }
   if (v.tool && !TRAILED[v.tool]) {
-    const ts = toolSprite(v.tool, v.tool === 'spreader' ? 0 : toolLevelW(v.tool));
+    const ts = machineSprite(machineOf(v) || { kind: v.tool, m: 0 });
     parts.push([ts, v.x, v.y, v.h, -HITCH - ts.width, -Math.floor(ts.height / 2)]);
   }
   parts.push([tractorSprite(fr), v.x, v.y, v.h, -13, -7]);
@@ -203,7 +208,7 @@ function drawPart(ctx, p, shadow) {
 }
 
 function drawCombineExtras(ctx, v) {
-  const lv = TOOLS.combine.levels[S.tools.combine - 1];
+  const lv = TOOLS.combine.levels[v.m || 0];
   if (v.load <= 0) return;
   const sp = combineSprite(lv.w);
   const fill = Math.min(1, v.load / lv.tank);
@@ -239,18 +244,33 @@ function drawAuger(ctx, v) {
   }
 }
 
+// abgestellte Geräte: wie hinter einem gedachten Traktor, der nach Süden schaut
 function drawParkedTools(ctx) {
-  for (const k of Object.keys(TOOL_SPOTS)) {
-    if (!S.tools[k] || toolInUse(k)) continue;
-    const p = TOOL_SPOTS[k];
-    let ts;
-    if (k === 'trailer') ts = toolSprite('trailer', 0, 0, S.tools.trailer);
-    else if (k === 'baler') ts = toolSprite('baler', 0);
-    else ts = toolSprite(k, k === 'spreader' ? 0 : toolLevelW(k));
-    const part = [ts, p.x, p.y, -Math.PI / 2, -Math.floor(ts.width / 2), -Math.floor(ts.height / 2)];
+  for (const o of S.machines) {
+    if (machineHitched(o)) continue;
+    const P = slotPose(o);
+    const ts = machineSprite(o);
+    let part;
+    if (TRAILED[o.kind]) {
+      const lb = HITCH + TRAIL_LB[o.kind];
+      part = [ts, P.x - Math.cos(P.h) * lb, P.y - Math.sin(P.h) * lb, P.h, -ts.ax, -Math.floor(ts.height / 2)];
+    } else part = [ts, P.x, P.y, P.h, -HITCH - ts.width, -Math.floor(ts.height / 2)];
     ctx.globalAlpha = 0.3; drawPart(ctx, part, true); ctx.globalAlpha = 1;
     drawPart(ctx, part, false);
+    // Stützfuß an der Deichsel
+    if (TRAILED[o.kind]) { ctx.fillStyle = '#3a3c40'; ctx.fillRect(Math.round(P.x) - 1, SLOT_HITCH_Y - 2, 2, 2); }
   }
+}
+
+// Ankuppeln: kleiner Funke am Zugmaul
+function drawCoupling(ctx, v) {
+  if (!v.coupling) return;
+  const hx = v.x - Math.cos(v.h) * HITCH, hy = v.y - Math.sin(v.h) * HITCH;
+  const t = performance.now() / 120;
+  ctx.fillStyle = Math.floor(t) % 2 ? '#ffe680' : '#ffffff';
+  ctx.fillRect(Math.round(hx) - 1, Math.round(hy) - 1, 2, 2);
+  ctx.strokeStyle = 'rgba(255,230,128,0.8)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(hx, hy, 3 + (t % 1) * 4, 0, Math.PI * 2); ctx.stroke();
 }
 
 function spawnParticles(dt) {
@@ -356,7 +376,7 @@ function draw(dt) {
     for (const p of allParts[k]) drawPart(ctx, p, false);
     if (v.type === 'combine') drawCombineExtras(ctx, v);
   });
-  for (const v of S.vehicles) if (v.type === 'combine') drawAuger(ctx, v);
+  for (const v of S.vehicles) { if (v.type === 'combine') drawAuger(ctx, v); else drawCoupling(ctx, v); }
   drawDevPaths(ctx);
 
   // Auswahl

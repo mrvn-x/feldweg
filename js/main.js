@@ -92,7 +92,7 @@ function selectField(i) {
 
 function start() {
   const had = load();
-  if (!had) S = freshState();
+  if (!had) { S = freshState(); starterFleet(); }
   let res = null;
   if (had) res = catchUp((Date.now() - S.last) / 1000);
   events.length = 0;

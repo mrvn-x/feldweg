@@ -52,6 +52,7 @@ function creekYAt(x) {
 function nearRoad(x, y, pad) {
   if (Math.abs(x - ROAD_X) <= ROAD_HALF + pad && y > BORDER - 20 && y < WORLD_H - BORDER + 20) return true;
   if (Math.abs(y - YARD_Y) <= ROAD_HALF + pad && x >= YARD.x + YARD.w - 4 && x <= ROAD_X) return true;
+  if (Math.abs(y - BACK_Y) <= ROAD_HALF + pad && x >= YARD.x + YARD.w - 4 && x <= ROAD_X) return true;
   for (const f of FIELDS) {
     if (Math.abs(y - f.ey) <= ROAD_HALF + pad && x >= Math.min(f.ex, ROAD_X) - pad && x <= Math.max(f.ex, ROAD_X) + pad) return true;
   }
@@ -181,15 +182,15 @@ function drawRoads(B) {
       B.put(x, y, trackColor(x, y, y - f.ey));
     }
     // ausgefahrene Stelle für den Abfahrer
-    for (let y = f.ey + 16; y < f.ey + 110; y++) for (let x = f.xv - 9; x <= f.xv + 9; x++) {
+    for (let y = f.ey + 16; y < f.ey + 122; y++) for (let x = f.xv - 9; x <= f.xv + 9; x++) {
       const a = Math.abs(x - f.xv);
       if ((a === 4 || a === 5) && hash(x, y, 35) < 0.55) B.blend(x, y, [150, 128, 88], 0.5);
     }
   }
-  // Hofgasse bis zum Weg
-  for (let x = YARD.x + YARD.w; x <= ROAD_X; x++) for (let y = YARD_Y - ROAD_HALF; y <= YARD_Y + ROAD_HALF; y++) {
+  // Hofgasse und Hinterweg bis zum Weg
+  for (const yy of [YARD_Y, BACK_Y]) for (let x = YARD.x + YARD.w; x <= ROAD_X; x++) for (let y = yy - ROAD_HALF; y <= yy + ROAD_HALF; y++) {
     if (Math.abs(x - ROAD_X) <= ROAD_HALF - 2) continue;
-    B.put(x, y, trackColor(x, y, y - YARD_Y));
+    B.put(x, y, trackColor(x, y, y - yy));
   }
   // Kapellenweg (Kies)
   for (let x = ROAD_X + ROAD_HALF - 1; x < CHAPEL.x + 30; x++) for (let y = CHAPEL_Y - 7; y <= CHAPEL_Y + 7; y++) {
@@ -327,7 +328,7 @@ function drawYard(B) {
     B.put(x, y, c);
   }
   // Betonfläche mit Fugen und Ölflecken
-  const cx0 = 190, cy0 = 316, cx1 = Y.x + Y.w, cy1 = Y.y + Y.h;
+  const cx0 = Y.x, cy0 = 316, cx1 = Y.x + Y.w, cy1 = Y.y + Y.h;
   for (let y = cy0; y < cy1; y++) for (let x = cx0; x < cx1; x++) {
     const seam = (x - cx0) % 40 === 0 || (y - cy0) % 40 === 0;
     const n = hash(x, y, 6), p = smoothNoise(x, y, 18, 7);
@@ -335,8 +336,13 @@ function drawYard(B) {
     if (!seam && p > 0.72) c = shade(c, -8);
     B.put(x, y, c);
   }
-  for (const s of PARK_SPOTS) for (let y = -10; y <= 10; y++) for (let x = -6; x <= 6; x++) {
-    if (smoothNoise(s.x + x, s.y + y, 4, 8) > 0.62) B.blend(s.x + x, s.y + y + 6, [70, 66, 60], 0.35);
+  // Gelbe Randlinien: Stellplätze (oben) und Geräte-Reihe (unten), Fahrspuren dazwischen frei
+  for (let x = STALL_X0; x < STALL_X1; x++) { if ((x >> 2) % 2 === 0) B.put(x, PARK_Y + 16, [214, 180, 72]); }
+  for (let x = SLOT_X0; x < SLOT_X1; x++) { if ((x >> 2) % 2 === 0) { B.put(x, SLOT_HITCH_Y + 22, [214, 180, 72]); B.put(x, YARD_Y + 24, [214, 180, 72]); } }
+  // Reifenspuren und Ölflecken
+  for (let i = 0; i < 26; i++) {
+    const ox = STALL_X0 + 10 + hash(i, 1, 9) * (STALL_X1 - STALL_X0 - 20), oy = PARK_Y - 4 + hash(i, 2, 9) * 10;
+    for (let y = -4; y <= 4; y++) for (let x = -5; x <= 5; x++) if (smoothNoise(ox + x, oy + y, 3, 8) > 0.6) B.blend(ox + x, oy + y, [70, 66, 60], 0.3);
   }
 
   // Wohnhaus (rote Ziegel, Gauben, Schornstein)
@@ -401,7 +407,7 @@ function drawYard(B) {
   for (let x = Y.x; x < Y.x + Y.w; x++) { B.put(x, Y.y - 1, rail); if (x % 8 === 0) B.rect(x, Y.y - 2, 2, 3, post); }
   for (let y = Y.y; y < Y.y + Y.h; y++) {
     B.put(Y.x - 1, y, rail); if (y % 8 === 0) B.rect(Y.x - 2, y, 3, 2, post);
-    if (Math.abs(y - YARD_Y) > 22) { B.put(Y.x + Y.w, y, rail); if (y % 8 === 0) B.rect(Y.x + Y.w - 1, y, 3, 2, post); }
+    if (Math.abs(y - YARD_Y) > 22 && Math.abs(y - BACK_Y) > 22) { B.put(Y.x + Y.w, y, rail); if (y % 8 === 0) B.rect(Y.x + Y.w - 1, y, 3, 2, post); }
   }
   for (let x = Y.x; x < Y.x + Y.w; x++) { B.put(x, Y.y + Y.h, rail); if (x % 8 === 0) B.rect(x, Y.y + Y.h - 1, 2, 3, post); }
   // Hundehütte, Blumenkübel
@@ -836,13 +842,16 @@ function baleSprite() {
 
 // Kleine Bilder für Menüs
 const iconCache = {};
-function vehicleIcon(kind) {
-  if (iconCache[kind]) return iconCache[kind];
+function vehicleIcon(kind, m = 0) {
+  const ck = kind + m;
+  if (iconCache[ck]) return iconCache[ck];
   let c = canvasOf(60, 34);
   const ctx = c.getContext('2d');
   if (kind === 'combine') {
-    const sp = combineSprite(25);
-    ctx.drawImage(sp, Math.floor((60 - sp.width) / 2), Math.floor((34 - sp.height) / 2));
+    const sp = combineSprite(TOOLS.combine.levels[m].w);
+    const h = Math.min(34, sp.height), w = Math.round(sp.width * h / sp.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(sp, Math.floor((60 - w) / 2), Math.floor((34 - h) / 2), w, h);
   } else if (kind === 'driver') {
     c = canvasOf(16, 18);
     const m = ['....kkkkkk....', '...kYYYYYYk...', '..kkkkkkkkkk..', '....pppppp....', '....pKppKp....', '....pppppp....', '....pphhpp....',
@@ -863,9 +872,9 @@ function vehicleIcon(kind) {
     const tr = tractorSprite();
     let ts = null;
     if (kind !== 'tractor') {
-      const lv = Math.max(1, S.tools[kind] || 1);
-      const w = TOOLS[kind].levels[lv - 1].w || 0;
-      ts = toolSprite(kind, Math.min(w, 30), kind === 'trailer' ? 0.8 : 0, lv);
+      const lv = m + 1;
+      const w = TOOLS[kind].levels[m].w || 0;
+      ts = toolSprite(kind, kind === 'spreader' ? 0 : Math.min(w, 30), kind === 'trailer' ? 0.8 : 0, lv);
     }
     const tw = ts ? ts.width : 0;
     const big = canvasOf(tw + 26, 34);
@@ -879,5 +888,5 @@ function vehicleIcon(kind) {
       ctx.drawImage(big, 0, Math.floor((34 - h) / 2), 60, h);
     }
   }
-  return (iconCache[kind] = c.toDataURL());
+  return (iconCache[ck] = c.toDataURL());
 }

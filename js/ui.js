@@ -5,9 +5,10 @@ const UI = { pickCrop: false, sheetKey: '', shopOpen: false, shopKey: '', speed:
 
 // ---------- Fahrzeuge: Name und Tätigkeit ----------
 function vehicleName(v) {
-  if (v.type === 'combine') return 'Mähdrescher';
-  const n = S.vehicles.filter((x) => x.type === 'tractor').indexOf(v) + 1;
-  return `Traktor ${n}${v.tool ? ' mit ' + TOOLS[v.tool].name : ''}`;
+  const same = S.vehicles.filter((x) => x.type === v.type);
+  const n = same.length > 1 ? ' ' + (same.indexOf(v) + 1) : '';
+  if (v.type === 'combine') return 'Mähdrescher' + n;
+  return `Traktor${n}${v.tool ? ' mit ' + TOOLS[v.tool].name : ''}`;
 }
 function vehicleDoing(v) {
   const t = v.tasks[0];
@@ -21,7 +22,8 @@ function vehicleDoing(v) {
       return job ? { grubbern: 'grubbert', saeen: 'sät', duengen: 'düngt', ernten: 'erntet', pressen: 'presst Stroh' }[job.kind] : 'arbeitet';
     case 'goto': {
       const k = t.dest.k;
-      if (k === 'spot') return 'fährt zurück zum Hof';
+      if (k === 'spot') return v.loc && v.loc.k === 'slot' ? 'fährt zum Stellplatz' : 'fährt zurück zum Hof';
+      if (k === 'slot') return v.tool ? 'stellt das Gerät ab' : `holt ${toolArticle(v)}`;
       if (k === 'silo') return 'fährt zum Silo';
       if (k === 'haul') return 'fährt zum Feldrand';
       if (k === 'ovl') return 'fährt zum Überladen an den Feldrand';
@@ -32,10 +34,17 @@ function vehicleDoing(v) {
     case 'overload': return 'überlädt';
     case 'waitHauler': case 'waitEscort': return 'wartet auf den Abfahrer';
     case 'sell': return 'lädt am Silo ab';
+    case 'hitch': return 'kuppelt an';
+    case 'unhitch': return 'kuppelt ab';
     default: return 'ist unterwegs';
   }
 }
 const $ = (s) => document.querySelector(s);
+function toolArticle(v) {
+  const o = machineOf(v);
+  if (!o) return 'das Gerät';
+  return { grubber: 'den Grubber', seeder: 'die Sämaschine', spreader: 'den Düngerstreuer', baler: 'die Ballenpresse', trailer: 'den Anhänger' }[o.kind];
+}
 
 const WEATHER_ICON = { sonne: '☀', wolken: '☁', regen: '☂' };
 const JOB_ICON = { grubbern: '⛏', saeen: '✦', duengen: '✧', ernten: '❦', pressen: '▣' };
@@ -68,7 +77,7 @@ function sheetModel() {
     plan: fs.plan ? JSON.stringify(fs.plan) : null, pick: UI.pickCrop,
     afford: acts.map((a) => a === 'saeen' ? 1 : S.money >= jobCost(i, a)).join(),
     affordField: !fs.owned && S.money >= FIELDS[i].price,
-    tools: JSON.stringify(S.tools), crops: JSON.stringify(S.crops),
+    tools: IMPLEMENTS.map((k) => +hasKind(k)).join() + hasKind('combine'), crops: JSON.stringify(S.crops),
     follow: UI.follow, fv: fs.job ? [fs.job.veh, fs.job.hauler] : null,
   };
 }
@@ -137,7 +146,7 @@ function renderSheet() {
     for (const a of m.acts) {
       const cost = a === 'saeen' ? 0 : jobCost(i, a);
       const tool = JOBS[a].tool;
-      const missing = !S.tools[tool];
+      const missing = !hasKind(tool);
       html += `<button class="btn act" data-act="job" data-kind="${a}" ${missing || S.money < cost ? 'disabled' : ''}>
         <b>${JOB_ICON[a]} ${JOBS[a].name}</b>
         <span>${missing ? `${TOOLS[tool].name} fehlt` : cost ? fmtMoney(cost) : a === 'saeen' ? 'Frucht wählen' : 'kostenlos'}</span></button>`;
@@ -154,8 +163,8 @@ function renderSheet() {
     html += `<div class="chips">`;
     for (const c of CROP_ORDER) if (S.crops[c]) html += `<button class="chip ${p.crop === c ? 'on' : ''}" data-act="planCrop" data-crop="${c}">${CROPS[c].name}</button>`;
     html += `</div><div class="chips">
-      <button class="chip ${p.fert ? 'on' : ''}" data-act="planFert" ${S.tools.spreader ? '' : 'disabled'}>Düngen</button>
-      <button class="chip ${p.press ? 'on' : ''}" data-act="planPress" ${S.tools.baler ? '' : 'disabled'}>Stroh pressen</button>
+      <button class="chip ${p.fert ? 'on' : ''}" data-act="planFert" ${hasKind('spreader') ? '' : 'disabled'}>Düngen</button>
+      <button class="chip ${p.press ? 'on' : ''}" data-act="planPress" ${hasKind('baler') ? '' : 'disabled'}>Stroh pressen</button>
     </div>`;
   }
   html += `</div>`;
@@ -186,7 +195,7 @@ function updateSheetDynamic() {
     const v = S.vehicles.find((x) => x.id === j.veh);
     if (v) {
       detail = `${v.type === 'combine' ? 'Mähdrescher' : 'Traktor'} ${vehicleDoing(v)}`;
-      if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${fmtT(tankCap())}`;
+      if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${fmtT(tankCap(v))}`;
       if (j.kind === 'ernten') detail += j.hauler != null ? ' · Abfahrer hilft' : ' · ohne Abfahrer';
       if (j.kind === 'ernten' && S.weather === 'regen') detail += ' · Regen bremst';
     }
@@ -206,7 +215,7 @@ function updateSheetDynamic() {
     status = 'Gegrubbert – bereit zum Säen';
   } else {
     status = fs.swath ? 'Abgeerntet – Stroh liegt auf dem Feld' : 'Stoppelfeld – muss gegrubbert werden';
-    if (fs.swath && !S.tools.baler) detail = 'Mit einer Ballenpresse kannst du das Stroh verkaufen.';
+    if (fs.swath && !hasKind('baler')) detail = 'Mit einer Ballenpresse kannst du das Stroh verkaufen.';
   }
   st.textContent = status;
   bar.style.width = Math.min(100, frac * 100) + '%';
@@ -215,55 +224,77 @@ function updateSheetDynamic() {
 }
 
 // ---------- Hof & Fuhrpark ----------
+const SHOP_KINDS = ['tractor', 'combine', 'trailer', 'grubber', 'seeder', 'spreader', 'baler'];
+function shopName(kind, m) {
+  if (kind === 'tractor') return 'Traktor';
+  return `${TOOLS[kind].name} ${modelName(kind, m)}`;
+}
+function modelSpec(kind, m) {
+  if (kind === 'tractor') return 'zieht Geräte und Anhänger';
+  const L = TOOLS[kind].levels[m];
+  if (kind === 'trailer') return `${L.cap} t Ladung`;
+  if (kind === 'combine') return `${Math.round(L.w * M_PER_PX)} m Schneidwerk · Tank ${fmtT(L.tank)}`;
+  if (kind === 'baler') return m ? 'presst flott Rundballen' : 'presst Rundballen';
+  return `${Math.round(L.w * M_PER_PX)} m Arbeitsbreite`;
+}
+
 function renderShop() {
   if (!UI.shopOpen) return;
-  const key = JSON.stringify([S.tools, S.drivers, S.vehicles.length, S.crops, Math.floor(S.money / 500),
-    S.vehicles.map((v) => v.tool), CROP_ORDER.map((c) => S.prices[c].toFixed(2))]);
+  const tab = UI.shopTab || 'own';
+  const key = JSON.stringify([tab, S.drivers, S.crops, Math.floor(S.money / 100),
+    S.vehicles.map((v) => [v.id, v.m, v.busy]), S.machines.map((o) => [o.id, o.m, machineBusy(o)]), CROP_ORDER.map((c) => S.prices[c].toFixed(2))]);
   if (key === UI.shopKey) return;
   UI.shopKey = key;
   const busy = S.vehicles.filter((v) => v.busy).length;
   let h = `<div class="sheet-head"><div class="title">Hof &amp; Fuhrpark</div><button class="x" data-act="shopClose">×</button></div>`;
+  h += `<div class="chips tabs">${[['own', 'Mein Fuhrpark'], ['buy', 'Händler'], ['crops', 'Früchte']].map(([t, n]) =>
+    `<button class="chip ${tab === t ? 'on' : ''}" data-act="shopTab" data-tab="${t}">${n}</button>`).join('')}</div>`;
 
-  h += `<div class="sec">Personal &amp; Fahrzeuge</div>`;
-  const dc = driverPrice(S.drivers);
-  h += row(imgIcon('driver'), 'Fahrer', `${S.drivers} angestellt · ${busy} unterwegs`, `Einstellen · ${fmtMoney(dc)}`, 'hire', S.money >= dc);
-  const tc = tractorPrice(tractorCount());
-  h += row(imgIcon('tractor'), 'Traktor', `${tractorCount()} vorhanden · zieht Geräte und Anhänger`,
-    `Kaufen · ${fmtMoney(tc)}`, 'tractor', S.money >= tc && S.vehicles.length < PARK_SPOTS.length);
-
-  h += `<div class="sec">Geräte</div>`;
-  for (const k of TOOL_ORDER) {
-    const t = TOOLS[k], lv = S.tools[k], L = t.levels;
-    const cur = lv ? L[lv - 1] : null;
-    let spec = '';
-    if (!cur) spec = 'Nicht vorhanden';
-    else if (k === 'trailer') spec = `Stufe ${lv} · ${cur.cap} t Ladung`;
-    else if (k === 'combine') spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m · Tank ${fmtT(cur.tank)}`;
-    else if (k === 'baler') spec = `Stufe ${lv} · Tempo ${cur.v}`;
-    else spec = `Stufe ${lv} · ${(cur.w * M_PER_PX).toFixed(0)} m Arbeitsbreite`;
-    const cost = toolUpgradeCost(k);
-    const inUse = toolInUse(k);
-    let label = cost == null ? 'Max. Stufe' : lv ? `Größer · ${fmtMoney(cost)}` : `Kaufen · ${fmtMoney(cost)}`;
-    if (cost != null && inUse) label = 'Gerade im Einsatz';
-    h += row(imgIcon(k), t.name, spec, label, cost != null ? 'tool' : null, cost != null && !inUse && S.money >= cost, `data-tool="${k}"`);
-  }
-
-  h += `<div class="sec">Früchte &amp; Marktpreise</div>`;
-  for (const c of CROP_ORDER) {
-    const cr = CROPS[c];
-    const pr = `${fmtMoney(cropPrice(c))}/t · ${cr.yield} t/ha · ${Math.round(cr.grow / DAY_LEN * 24)} Std. Wachstum`;
-    if (S.crops[c]) h += row(imgIcon('crop'), cr.name, pr, null);
-    else h += row(imgIcon('lock'), cr.name, pr, `Freischalten · ${fmtMoney(cr.unlock)}`, 'unlock', S.money >= cr.unlock, `data-crop="${c}"`);
+  if (tab === 'own') {
+    h += `<div class="sec">Personal</div>`;
+    const dc = driverPrice(S.drivers);
+    h += row(imgIcon('driver'), 'Fahrer', `${S.drivers} angestellt · ${busy} unterwegs`, `Einstellen · ${fmtMoney(dc)}`, 'hire', S.money >= dc);
+    h += `<div class="sec">Fahrzeuge &amp; Geräte <small>Verkauf: ${Math.round(SELL_SHARE * 100)} % des Preises</small></div>`;
+    for (const kind of SHOP_KINDS) {
+      const items = kind === 'tractor' || kind === 'combine' ? S.vehicles.filter((v) => v.type === kind) : S.machines.filter((o) => o.kind === kind);
+      const isVeh = kind === 'tractor' || kind === 'combine';
+      for (const it of items) {
+        const si = sellInfo(isVeh, it.id);
+        const state = isVeh ? (it.busy ? vehicleDoing(it) : 'auf dem Hof') : machineBusy(it) ? 'im Einsatz' : 'auf dem Hof';
+        h += row(imgIcon(kind, it.m), shopName(kind, it.m || 0), `${modelSpec(kind, it.m || 0)} · ${state}`,
+          si.why ? (si.why === 'im Einsatz' ? 'Im Einsatz' : 'Wird gebraucht') : `Verkaufen · ${fmtMoney(si.value)}`,
+          'sell', !si.why, `data-veh="${isVeh ? 1 : 0}" data-id="${it.id}"`, 'sell');
+      }
+    }
+  } else if (tab === 'buy') {
+    for (const kind of SHOP_KINDS) {
+      const n = countKind(kind);
+      h += `<div class="sec">${kind === 'tractor' ? 'Traktor' : TOOLS[kind].name} <small>${n ? n + ' vorhanden' : 'keiner vorhanden'}</small></div>`;
+      const models = kind === 'tractor' ? [0] : TOOLS[kind].levels.map((_, m) => m);
+      for (const m of models) {
+        const c = machinePrice(kind, m), room = canPlace(kind, m);
+        h += row(imgIcon(kind, m), shopName(kind, m), modelSpec(kind, m), room ? `Kaufen · ${fmtMoney(c)}` : 'Kein Platz am Hof',
+          'buy', room && S.money >= c, `data-kind="${kind}" data-m="${m}"`);
+      }
+    }
+  } else {
+    h += `<div class="sec">Früchte &amp; Marktpreise</div>`;
+    for (const c of CROP_ORDER) {
+      const cr = CROPS[c];
+      const pr = `${fmtMoney(cropPrice(c))}/t · ${cr.yield} t/ha · ${Math.round(cr.grow / DAY_LEN * 24)} Std. Wachstum`;
+      if (S.crops[c]) h += row(imgIcon('crop'), cr.name, pr, null);
+      else h += row(imgIcon('lock'), cr.name, pr, `Freischalten · ${fmtMoney(cr.unlock)}`, 'unlock', S.money >= cr.unlock, `data-crop="${c}"`);
+    }
   }
   $('#shop-body').innerHTML = h;
 }
 
-function imgIcon(k) { return `<img src="${vehicleIcon(k)}" alt="">`; }
+function imgIcon(k, m = 0) { return `<img src="${vehicleIcon(k, m)}" alt="">`; }
 function toolIcon(k) { return { grubber: '⛏', seeder: '✦', spreader: '✧', combine: '❦', baler: '▣', trailer: '▭' }[k]; }
 
-function row(icon, name, desc, btn, act, ok, extra = '') {
+function row(icon, name, desc, btn, act, ok, extra = '', cls = 'gold') {
   return `<div class="row"><div class="ic">${icon}</div><div class="mid"><b>${esc(name)}</b><span>${esc(desc)}</span></div>
-    ${btn ? `<button class="btn ${ok ? 'gold' : ''}" ${act ? `data-act="${act}"` : ''} ${extra} ${ok ? '' : 'disabled'}>${esc(btn)}</button>` : ''}</div>`;
+    ${btn ? `<button class="btn ${ok ? cls : ''}" ${act ? `data-act="${act}"` : ''} ${extra} ${ok ? '' : 'disabled'}>${esc(btn)}</button>` : ''}</div>`;
 }
 
 // ---------- Meldungen ----------
@@ -308,7 +339,7 @@ function onAction(btn) {
     case 'buyField': buyField(i); break;
     case 'plan': {
       const fs = S.fields[i];
-      fs.plan = fs.plan ? null : { crop: fs.crop && S.crops[fs.crop] ? fs.crop : 'weizen', fert: !!S.tools.spreader, press: !!S.tools.baler };
+      fs.plan = fs.plan ? null : { crop: fs.crop && S.crops[fs.crop] ? fs.crop : 'weizen', fert: hasKind('spreader'), press: hasKind('baler') };
       break;
     }
     case 'planCrop': S.fields[i].plan.crop = btn.dataset.crop; break;
@@ -317,8 +348,13 @@ function onAction(btn) {
     case 'shop': UI.shopOpen = true; UI.shopKey = ''; $('#shop').classList.remove('hidden'); renderShop(); break;
     case 'shopClose': UI.shopOpen = false; $('#shop').classList.add('hidden'); break;
     case 'hire': hireDriver(); break;
-    case 'tractor': buyTractor(); break;
-    case 'tool': buyTool(btn.dataset.tool); break;
+    case 'buy': buyMachine(btn.dataset.kind, +btn.dataset.m); break;
+    case 'sell': {
+      const si = sellInfo(btn.dataset.veh === '1', +btn.dataset.id);
+      if (si && !si.why && confirm(`${shopName(si.kind, si.it.m)} für ${fmtMoney(si.value)} verkaufen?`)) sellMachine(btn.dataset.veh === '1', +btn.dataset.id);
+      break;
+    }
+    case 'shopTab': UI.shopTab = btn.dataset.tab; UI.shopKey = ''; break;
     case 'unlock': unlockCrop(btn.dataset.crop); break;
     case 'speed': {
       const steps = DEV.on ? [1, 3, 10, 30] : [1, 3];

@@ -83,42 +83,56 @@ function c2w(f, u, v) { return [f.left ? f.x + f.w - u : f.x + u, f.y + v]; }
 function w2c(f, x, y) { return [f.left ? f.x + f.w - x : x - f.x, y - f.y]; }
 
 // ---------- Arbeitsbahnen eines Feldes ----------
-// Erst einige Runden Vorgewende außen herum, dann Bahnen (Nord-Süd) mit Wendeschleifen im Vorgewende.
+// Erst einige Runden Vorgewende außen herum, dann Bahnen parallel zur langen Kante.
+// Wenden mit echtem Wendekreis: weite Kurve, wenn die nächste Bahn weit genug weg ist,
+// sonst Dreipunktwende (mit Zurückstoßen). Gezogene Geräte (tr) stoßen nie zurück:
+// sie lassen Bahnen aus und kommen später zurück.
+const FIELD_TURN_R = 22;
 const geomCache = {};
-function jobGeom(fi, w) {
-  const key = fi + ':' + w;
+function jobGeom(fi, w, tr) {
+  const key = fi + ':' + w + ':' + (tr ? 1 : 0);
   if (geomCache[key]) return geomCache[key];
-  const f = FIELDS[fi], W = f.w, H = f.h;
-  const n = Math.max(1, Math.ceil(HEADLAND_MIN / w));
+  const f = FIELDS[fi], W = f.w, H = f.h, R = FIELD_TURN_R;
+  const n = Math.max(1, Math.ceil((HEADLAND_MIN - 3) / w));   // 9-m-Maschinen: eine Runde reicht
   const hw = n * w;
   const cp = [];            // Punkte in Feldkoordinaten
   let d = 0;
   const add = (u, v) => {
-    if (cp.length) { const l = cp[cp.length - 1]; d += Math.hypot(u - l[0], v - l[1]); }
+    if (cp.length) {
+      const l = cp[cp.length - 1];
+      const dd = Math.hypot(u - l[0], v - l[1]);
+      if (dd < 0.01) return;
+      d += dd;
+    }
     cp.push([u, v]);
   };
-  const arc = (cx, cy, r, a0, a1) => {
-    const k = 7;
+  const arc = (cx, cy, r, a0, a1, k = 9) => {
     for (let i = 1; i <= k; i++) { const a = a0 + (a1 - a0) * (i / k); add(cx + Math.cos(a) * r, cy + Math.sin(a) * r); }
   };
   const segs = [];          // Arbeitsflächen: Rechteck + Strecke d0..d1, Füllrichtung
   const marks = [];         // Stellen, an denen der Drescher zum Abtanken darf
   const turns = [];         // Wendemanöver (langsamer)
+  const revs = [];          // Abschnitte, die rückwärts gefahren werden
   const rings = [];
 
   // Vorgewende-Runden
+  const cLast = (n - 1) * w + w / 2;
+  // Ende der letzten Runde: bei quer liegenden Bahnen genug Platz nach Norden für den Bogen in die erste Bahn
+  const vsMinLast = Math.max(cLast + R + 6, f.horiz ? hw + w / 2 + R + 2 : 0);
+  const vs0 = Math.min(H - cLast - R - 2, Math.max(H / 2 - 20, vsMinLast + (n - 1) * 2.5 * w));
+  const vStep = n > 1 ? Math.max(0, Math.min(3.5 * w, (vs0 - vsMinLast) / (n - 1))) : 0;
   for (let k = 0; k < n; k++) {
     const c = k * w + w / 2, o = k * w;
-    const rc = Math.min(18, Math.max(6, w * 0.6));
-    const vs = Math.max(c + rc + 6, H / 2 - 40 - 2 * w * k);
+    const rc = Math.min(R, (Math.min(W, H) - 2 * c) / 2 - 2);
+    const vs = Math.max(c + rc + 6, vs0 - vStep * k);
     if (k === 0) add(c, vs);
     else {
       const [pu, pv] = cp[cp.length - 1];
-      const t0 = d;
-      for (let i = 1; i <= 8; i++) {
-        const t = i / 8, s = 1 - t;
+      const t0 = d, L = Math.max(10, pv - vs);
+      for (let i = 1; i <= 10; i++) {
+        const t = i / 10, s = 1 - t;
         const bu = s * s * s * pu + 3 * s * s * t * pu + 3 * s * t * t * c + t * t * t * c;
-        const bv = s * s * s * pv + 3 * s * s * t * (pv - w) + 3 * s * t * t * (vs + w) + t * t * t * vs;
+        const bv = s * s * s * pv + 3 * s * s * t * (pv - L / 3) + 3 * s * t * t * (vs + L / 3) + t * t * t * vs;
         add(bu, bv);
       }
       turns.push([t0, d]);
@@ -149,44 +163,73 @@ function jobGeom(fi, w) {
   const L2c = (a, b) => hz ? [b, a] : [a, b];
   const addL = (a, b) => { const [u, v] = L2c(a, b); add(u, v); };
   const top = hw, bot = B - hw;
-  const dd = Math.max(14, Math.min(hw - 6, hw * 0.75));
   const lanes = [];
   for (let ua = hw; ua < A - hw - 1; ua += w) {
     const ub = Math.min(ua + w, A - hw);
     lanes.push({ ua, ub, uc: Math.min(ua + w / 2, A - hw - w / 2) });
   }
-  const uturn = (xa, xb, vEdge, out) => {
-    const t0 = d, xm = (xa + xb) / 2, a = (xb - xa) / 2;
-    const N = 14;
-    for (let i = 1; i <= N; i++) {
-      const ang = Math.PI * i / N;
-      addL(xm - a * Math.cos(ang), vEdge + out * dd * Math.sin(ang));
+  // gezogene Geräte (keine Dreipunktwende): Bahnen gleichmäßig verteilen statt einer schmalen Restbahn
+  let laneGap = w;
+  if (tr && lanes.length > 1) {
+    const c0 = hw + w / 2, c1 = A - hw - w / 2;
+    laneGap = (c1 - c0) / (lanes.length - 1);
+    lanes.forEach((L, i) => { L.uc = c0 + i * laneGap; });
+  }
+
+  // Wende im Vorgewende: von Bahn-Ende (a0, edge) in Richtung o (+1 = wachsendes b) zur Bahn bei a1
+  const turn = (a0, a1, edge, o) => {
+    const t0 = d, s = Math.sign(a1 - a0) || 1, dist = Math.abs(a1 - a0);
+    if (dist >= 2 * R - 0.5 || tr) {
+      // weite Kurve: Bogen hinaus, gerade am Vorgewende entlang, Bogen in die neue Bahn
+      const r = Math.min(R, dist / 2);
+      for (let i = 1; i <= 9; i++) { const th = (Math.PI / 2) * i / 9; addL(a0 + s * (r - r * Math.cos(th)), edge + o * r * Math.sin(th)); }
+      for (let i = 0; i <= 9; i++) { const th = (Math.PI / 2) * i / 9; addL(a1 - s * r + s * r * Math.sin(th), edge + o * r * Math.cos(th)); }
+    } else {
+      // Dreipunktwende: Bogen vorwärts, gerade zurückstoßen, Bogen vorwärts in die neue Bahn
+      for (let i = 1; i <= 9; i++) { const th = (Math.PI / 2) * i / 9; addL(a0 + s * (R - R * Math.cos(th)), edge + o * R * Math.sin(th)); }
+      const r0 = d;
+      addL(a1 - s * R, edge + o * R);
+      revs.push([r0, d]);
+      for (let i = 1; i <= 9; i++) { const th = (Math.PI / 2) * i / 9; addL(a1 - s * R + s * R * Math.sin(th), edge + o * R * Math.cos(th)); }
     }
     turns.push([t0, d]);
   };
-  const lastC = rings[n - 1].c;
+
+  // Reihenfolge der Bahnen
+  let order = lanes.map((_, i) => i);
+  if (tr && lanes.length > 1) {
+    // gezogen: Bahnen im Abstand k, von der weit entfernten Seite her
+    const k = Math.max(1, Math.ceil((2 * R - 0.5) / laneGap));
+    // senkrecht: von der fernen Seite her (die Runde endet nahe a = 0); quer: von oben her
+    const seq = f.horiz ? lanes.map((_, i) => i) : lanes.map((_, i) => lanes.length - 1 - i);
+    order = [];
+    for (let r = 0; r < k; r++) seq.forEach((i, pos) => { if (pos % k === r) order.push(i); });
+  }
+
+  // von der letzten Vorgewende-Runde (fährt nach Norden, u = cLast) in die erste Bahn
+  const first = lanes[order[0]];
   if (!hz) {
-    // von der letzten Vorgewende-Runde (nach Norden) in die erste Bahn (nach Süden)
-    add(lastC, top);
-    uturn(lastC, lanes[0].uc, top, -1);
+    add(cLast, top);
+    turn(cLast, first.uc, top, -1);
   } else {
-    // nach Norden bis zur ersten Bahn, dann im Bogen nach Osten hinein
-    const vc = lanes[0].uc, r = Math.min(vc - 4, Math.max(10, hw - lastC));
+    // nach Norden bis zur Bahn, dann im Bogen nach Osten hinein
+    const vc = first.uc, r = R;
     const t0 = d;
-    add(lastC, vc + r);
-    arc(lastC + r, vc + r, r, Math.PI, Math.PI * 1.5);
+    add(cLast, vc + r);
+    arc(cLast + r, vc + r, r, Math.PI, Math.PI * 1.5);
     turns.push([t0, d]);
   }
-  lanes.forEach((L, i) => {
-    const down = i % 2 === 0;
+  order.forEach((li, k) => {
+    const L = lanes[li];
+    const down = k % 2 === 0;
     const s = d;
     addL(L.uc, down ? bot : top);
     const [u0, v0] = L2c(L.ua, top), [u1, v1] = L2c(L.ub, bot);
-    segs.push({ u0, u1, v0, v1, ax: hz ? 'u' : 'v', dir: down ? 1 : -1, d0: s, d1: d });
+    segs.push({ u0: Math.min(u0, u1), u1: Math.max(u0, u1), v0: Math.min(v0, v1), v1: Math.max(v0, v1), ax: hz ? 'u' : 'v', dir: down ? 1 : -1, d0: s, d1: d });
     L.d0 = s; L.d1 = d; L.down = down;
-    if (i < lanes.length - 1) {
-      marks.push({ d, kind: 'lane', i });
-      uturn(L.uc, lanes[i + 1].uc, down ? bot : top, down ? 1 : -1);
+    if (k < order.length - 1) {
+      if (!tr) marks.push({ d, kind: 'lane', i: li });
+      turn(L.uc, lanes[order[k + 1]].uc, down ? bot : top, down ? 1 : -1);
     } else {
       const ext = Math.min(28, hw - 4);
       addL(L.uc, down ? bot + ext : top - ext);
@@ -195,21 +238,43 @@ function jobGeom(fi, w) {
 
   // Fortsetzungspunkt nach jeder Abtank-Stelle
   marks.forEach((m) => {
-    if (m.kind === 'ring') m.next = m.k < n - 1 ? rings[m.k + 1].d0 : lanes[0].d0;
+    if (m.kind === 'ring') m.next = m.k < n - 1 ? rings[m.k + 1].d0 : lanes[order[0]].d0;
     else m.next = lanes[m.i + 1].d0;
   });
   // Fläche bis zur nächsten Abtank-Stelle (für die Tankplanung)
   marks.forEach((m, i) => {
     const end = i + 1 < marks.length ? marks[i + 1].d : d;
     let a = 0;
-    for (const s of segs) if (s.d0 >= m.next - 0.5 && s.d1 <= end + 0.5) a += (s.u1 - s.u0) * (s.v1 - s.v0);
+    for (const sg of segs) if (sg.d0 >= m.next - 0.5 && sg.d1 <= end + 0.5) a += (sg.u1 - sg.u0) * (sg.v1 - sg.v0);
     m.area = a;
   });
 
+  // Fahrabschnitte zwischen Wendepunkten (für die Fahrtrichtung)
+  const cusps = [0];
+  for (const [a, b] of revs) cusps.push(a, b);
+  cusps.push(d);
   const wp = cp.map(([u, v]) => c2w(f, u, v));
-  const g = { fi, w, n, hw, cp, hz, A, B, L2c, path: makePath(wp), segs, marks, turns, rings, lanes, W, H, area: W * H };
+  const g = { fi, w, tr: !!tr, n, hw, cp, hz, A, B, L2c, path: makePath(wp), segs, marks, turns, revs, cusps, rings, lanes, order, W, H, area: W * H };
   g.total = g.path.len;
   return (geomCache[key] = g);
+}
+
+// Pose auf dem Arbeitsweg: Richtung nur innerhalb eines Fahrabschnitts, rückwärts gedreht
+function workPose(g, d) {
+  const cs = g.cusps;
+  let lo = 0, hi = g.total;
+  for (let i = 1; i < cs.length; i++) if (d < cs[i] || i === cs.length - 1) { lo = cs[i - 1]; hi = cs[i]; break; }
+  const P = g.path;
+  const [x, y] = pathPoint(P, d);
+  const a = pathPoint(P, Math.max(lo, Math.min(d, hi - 3) - 3));
+  const b = pathPoint(P, Math.min(hi, Math.max(d, lo + 3) + 3));
+  let h = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  if (inRev(g, d)) h += Math.PI;
+  return { x, y, h };
+}
+function inRev(g, d) {
+  for (const r of g.revs) if (d > r[0] && d < r[1]) return true;
+  return false;
 }
 
 function inTurn(g, d) {

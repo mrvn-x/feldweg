@@ -143,7 +143,7 @@ function shareSave() {
 function importSave(txt) {
   let d = null;
   try { d = JSON.parse(String(txt).trim()); } catch (e) { d = null; }
-  const ok = d && d.v === 3 && Array.isArray(d.fields) && d.fields.length === FIELDS.length && Array.isArray(d.vehicles) && typeof d.money === 'number';
+  const ok = d && (d.v === 3 || d.v === 4) && Array.isArray(d.fields) && d.fields.length === FIELDS.length && Array.isArray(d.vehicles) && typeof d.money === 'number';
   if (!ok) { MENU.msg = 'Das ist kein gültiger Feldweg-Spielstand.'; renderMenu(); return; }
   if (!confirm('Den aktuellen Spielstand durch den geladenen ersetzen?')) return;
   d.last = Date.now();
@@ -178,7 +178,7 @@ function renderDev() {
   h += `<div class="dev-row"><span>Felder</span><div class="chips">
     ${b('devBuyAll', 'Alle kaufen')}${b('devRipe', 'Alle erntereif')}${b('devStubble', 'Alle Stoppel')}${b('devHome', 'Alle Fahrzeuge heim')}</div></div>`;
   h += `<div class="dev-row"><span>Hof</span><div class="chips">
-    ${b('devTools', 'Geräte max.')}${b('devDriver', '+1 Fahrer')}${b('devTractor', '+1 Traktor')}${b('devCrops', 'Früchte frei')}</div></div>`;
+    ${b('devTools', 'Großer Fuhrpark')}${b('devDriver', '+1 Fahrer')}${b('devTractor', '+1 Traktor')}${b('devCrops', 'Früchte frei')}</div></div>`;
   h += `<div class="dev-row"><span>Anzeige</span><div class="chips">${b('devPaths', 'Fahrwege zeigen', DEV.paths)}</div></div>`;
   h += `<pre class="dev-info" data-dyn="devinfo"></pre>`;
   $('#dev-body').innerHTML = h;
@@ -202,9 +202,8 @@ function devHome() {
   S.queue = [];
   S.fields.forEach((fs) => { if (fs.job) { fs.job = null; fs._dirty = true; } });
   for (const v of S.vehicles) {
-    const p = PARK_SPOTS[v.park];
-    Object.assign(v, { x: p.x, y: p.y, h: -Math.PI / 2, ax: p.x, ay: p.y + 40, loc: { k: 'spot' }, tool: null, load: 0,
-      busy: false, tasks: [], job: null, unloading: false, waitTank: false, ghost: 0, wait: 0, blocked: null });
+    Object.assign(v, { x: v.sx, y: PARK_Y, h: -Math.PI / 2, ax: v.sx, ay: PARK_Y + 40, loc: { k: 'spot' }, tool: null, imp: null, load: 0,
+      busy: false, tasks: [], job: null, unloading: false, waitTank: false, ghost: 0, wait: 0, blocked: null, coupling: false });
   }
 }
 
@@ -237,9 +236,15 @@ function devAction(act, btn) {
       });
       break;
     case 'devHome': devHome(); break;
-    case 'devTools': for (const k of TOOL_ORDER) S.tools[k] = TOOLS[k].levels.length; break;
+    case 'devTools': {
+      // von jeder Art das größte Modell dazu (soweit Platz ist)
+      for (const k of IMPLEMENTS) addMachine(k, TOOLS[k].levels.length - 1);
+      addVehicle('combine', TOOLS.combine.levels.length - 1);
+      addVehicle('tractor', 0);
+      break;
+    }
     case 'devDriver': S.drivers++; break;
-    case 'devTractor': if (S.vehicles.length < PARK_SPOTS.length) S.vehicles.push(newVehicle(S.nextId++, 'tractor', S.vehicles.length)); break;
+    case 'devTractor': addVehicle('tractor', 0); break;
     case 'devCrops': for (const c of CROP_ORDER) S.crops[c] = true; break;
     case 'devPaths': DEV.paths = !DEV.paths; break;
   }
@@ -253,7 +258,7 @@ function drawDevPaths(ctx) {
   S.fields.forEach((fs, fi) => {
     const j = fs.job;
     if (!j) return;
-    const g = jobGeom(fi, j.w);
+    const g = jobGeom(fi, j.w, j.tr);
     const P = g.path;
     ctx.strokeStyle = 'rgba(255,255,255,.35)';
     ctx.beginPath();
