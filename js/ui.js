@@ -16,7 +16,7 @@ function updateHud() {
   const hh = String(Math.floor(h)).padStart(2, '0'), mm = String(Math.floor((h % 1) * 60 / 10) * 10).padStart(2, '0');
   $('#clock').textContent = `Tag ${dayOf(S.time)} · ${hh}:${mm}`;
   $('#weather').textContent = `${WEATHER_ICON[S.weather]} ${WEATHER[S.weather].name}`;
-  $('#speed').textContent = UI.speed === 1 ? '▶ 1×' : '▶▶ 3×';
+  $('#speed').textContent = `${UI.speed === 1 ? '▶' : '▶▶'} ${UI.speed}×`;
 }
 
 // ---------- Untere Karte ----------
@@ -214,7 +214,6 @@ function renderShop() {
     if (S.crops[c]) h += row(imgIcon('crop'), cr.name, pr, null);
     else h += row(imgIcon('lock'), cr.name, pr, `Freischalten · ${fmtMoney(cr.unlock)}`, 'unlock', S.money >= cr.unlock, `data-crop="${c}"`);
   }
-  h += `<div class="foot"><button class="btn small" data-act="reset">Spielstand löschen</button></div>`;
   $('#shop-body').innerHTML = h;
 }
 
@@ -255,6 +254,7 @@ function showWelcome(res) {
 function onAction(btn) {
   const act = btn.dataset.act;
   const i = R.selected;
+  if (menuAction(act, btn)) { UI.sheetKey = ''; UI.shopKey = ''; renderSheet(); renderShop(); updateHud(); return; }
   switch (act) {
     case 'close': R.selected = -1; UI.pickCrop = false; break;
     case 'job':
@@ -279,7 +279,12 @@ function onAction(btn) {
     case 'tractor': buyTractor(); break;
     case 'tool': buyTool(btn.dataset.tool); break;
     case 'unlock': unlockCrop(btn.dataset.crop); break;
-    case 'speed': UI.speed = UI.speed === 1 ? 3 : 1; break;
+    case 'speed': {
+      const steps = DEV.on ? [1, 3, 10, 30] : [1, 3];
+      UI.speed = steps[(steps.indexOf(UI.speed) + 1) % steps.length];
+      if (DEV.open) renderDev();
+      break;
+    }
     case 'welcomeOk': $('#welcome').classList.add('hidden'); break;
     case 'installClose': S.hideInstall = true; UI.installHint = false; break;
     case 'reset':

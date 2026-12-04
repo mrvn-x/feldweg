@@ -1,7 +1,7 @@
 // Offline-Cache. Bei Änderungen VERSION erhöhen, damit Geräte die neue Version laden.
-const VERSION = 'feldweg-v4';
+const VERSION = 'feldweg-v5';
 const FILES = [
-  './', 'index.html', 'css/style.css', 'js/data.js', 'js/geom.js', 'js/art.js', 'js/sim.js', 'js/render.js', 'js/ui.js', 'js/main.js',
+  './', 'index.html', 'css/style.css', 'js/data.js', 'js/geom.js', 'js/art.js', 'js/sim.js', 'js/render.js', 'js/ui.js', 'js/menu.js', 'js/main.js',
   'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

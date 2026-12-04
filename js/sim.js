@@ -33,6 +33,7 @@ function freshState() {
     crops: { weizen: true, gerste: true, raps: false },
     fields,
     vehicles: [newVehicle(0, 'tractor', 0), newVehicle(1, 'combine', 1)],
+    stats: freshStats(),
     queue: [],
     nextId: 2,
     last: Date.now(),
@@ -56,6 +57,7 @@ function load() {
     const d = JSON.parse(raw);
     if (d.v !== 3) return false;
     S = d;
+    S.stats = Object.assign(freshStats(), S.stats || {});
     return true;
   } catch (e) { return false; }
 }
@@ -175,7 +177,7 @@ function dispatch() {
     if (!veh) { q.wait = q.kind === 'ernten' ? 'Mähdrescher ist unterwegs' : 'Kein Traktor frei'; continue; }
     const cost = jobCost(q.f, q.kind, q.crop);
     if (S.money < cost) { q.wait = 'Nicht genug Geld'; continue; }
-    S.money -= cost;
+    spend(cost, 'jobs');
     S.queue.splice(S.queue.indexOf(q), 1);
     startJob(veh, q.f, q.kind, q.crop);
   }
@@ -232,12 +234,15 @@ function finishWork(veh, fi) {
       fs.swath = 0;
       const v = Math.round(f.ha * BALE_VALUE);
       earn(v);
+      S.stats.bales += fs.bales.length; S.stats.balesEur += v;
       emit(`${f.name}: ${fs.bales.length} Strohballen verkauft (+${fmtMoney(v)})`, 'money');
       break;
     }
     case 'ernten': fs.s = 'stubble'; fs.swath = j.w; fs.fert = false; fs.growth = 0; break;
   }
   fs._dirty = true;
+  S.stats.ha[j.kind] = (S.stats.ha[j.kind] || 0) + f.ha;
+  S.stats.jobs++;
   if (j.kind === 'ernten') {
     j.workDone = true;
     const h = j.hauler != null ? vehById(j.hauler) : null;
@@ -290,12 +295,20 @@ function startEscort(h, fi, g, cl) {
 }
 
 function earn(v) { S.money += v; S.earned += v; }
+function spend(v, cat) { S.money -= v; S.stats.spent[cat] = (S.stats.spent[cat] || 0) + v; }
+
+// ---------- Statistik ----------
+function freshStats() {
+  return { playSec: 0, sold: {}, soldEur: {}, bales: 0, balesEur: 0, ha: {}, jobs: 0, spent: {}, started: Date.now() };
+}
 
 function sellLoad(veh) {
   if (veh.load <= 0) return;
   const c = veh.cargo;
   const v = Math.round(veh.load * cropPrice(c));
   earn(v);
+  S.stats.sold[c] = (S.stats.sold[c] || 0) + veh.load;
+  S.stats.soldEur[c] = (S.stats.soldEur[c] || 0) + v;
   emit(`${fmtT(veh.load)} ${CROPS[c].name} verkauft: +${fmtMoney(v)}`, 'money');
   veh.load = 0;
 }
@@ -679,6 +692,7 @@ function updateVehicle(v, dt) {
 // ---------- Zeit, Wetter, Wachstum ----------
 function tick(dt) {
   S.time += dt;
+  S.stats.playSec += dt;
 
   // Wetter
   S.wT -= dt;
@@ -736,7 +750,7 @@ function catchUp(sec) {
 function buyField(fi) {
   const f = fieldDef(fi), fs = S.fields[fi];
   if (fs.owned || S.money < f.price) return false;
-  S.money -= f.price;
+  spend(f.price, 'fields');
   fs.owned = true; fs.s = 'stubble'; fs.swath = 0; fs._dirty = true;
   emit(`${f.name} gehört jetzt dir!`, 'good');
   return true;
@@ -750,7 +764,7 @@ function toolUpgradeCost(kind) {
 function buyTool(kind) {
   const c = toolUpgradeCost(kind);
   if (c == null || S.money < c || toolInUse(kind)) return false;
-  S.money -= c;
+  spend(c, 'machines');
   S.tools[kind]++;
   return true;
 }
@@ -758,20 +772,20 @@ function buyTractor() {
   const c = tractorPrice(tractorCount());
   const spot = S.vehicles.length;
   if (S.money < c || spot >= PARK_SPOTS.length) return false;
-  S.money -= c;
+  spend(c, 'machines');
   S.vehicles.push(newVehicle(S.nextId++, 'tractor', spot));
   return true;
 }
 function hireDriver() {
   const c = driverPrice(S.drivers);
   if (S.money < c) return false;
-  S.money -= c;
+  spend(c, 'staff');
   S.drivers++;
   return true;
 }
 function unlockCrop(c) {
   if (S.crops[c] || S.money < CROPS[c].unlock) return false;
-  S.money -= CROPS[c].unlock;
+  spend(CROPS[c].unlock, 'other');
   S.crops[c] = true;
   return true;
 }

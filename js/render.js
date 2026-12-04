@@ -357,6 +357,7 @@ function draw(dt) {
     if (v.type === 'combine') drawCombineExtras(ctx, v);
   });
   for (const v of S.vehicles) if (v.type === 'combine') drawAuger(ctx, v);
+  drawDevPaths(ctx);
 
   // Auswahl
   if (R.selected >= 0) {

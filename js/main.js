@@ -95,7 +95,8 @@ function start() {
   else emit('Willkommen auf deinem Hof! Der Weizen am Kirchweg ist bald reif.', 'good');
 
   let prev = performance.now();
-  let uiAcc = 0;
+  let uiAcc = 0, slowAcc = 0;
+  setDev(DEV.on);
   function frame(now) {
     let dt = (now - prev) / 1000;
     prev = now;
@@ -109,8 +110,10 @@ function start() {
     while (sim > 0) { const d = Math.min(0.05, sim); tick(d); sim -= d; }
     draw(dt);
     showToasts();
-    uiAcc += dt;
-    if (uiAcc > 0.2) { uiAcc = 0; updateHud(); renderSheet(); renderShop(); resize(); }
+    devFrame(dt);
+    uiAcc += dt; slowAcc += dt;
+    if (uiAcc > 0.2) { uiAcc = 0; updateHud(); renderSheet(); renderShop(); resize(); if (DEV.open) updateDevDynamic(); }
+    if (slowAcc > 1) { slowAcc = 0; updateMenuDynamic(); }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
