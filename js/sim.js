@@ -25,7 +25,7 @@ function freshState() {
     money: START_MONEY,
     earned: 0,
     time: DAY_LEN * (7 / 24),
-    weather: 'sonne', wT: 40,
+    weather: 'sonne', wT: 600,
     prices: { weizen: 1, gerste: 1, raps: 1 },
     lastDay: 0,
     drivers: 2,
@@ -240,7 +240,12 @@ function finishWork(veh, fi) {
   fs._dirty = true;
   if (j.kind === 'ernten') {
     j.workDone = true;
-    if (veh.load > 0.01) pushUnload(veh, fi, null);
+    const h = j.hauler != null ? vehById(j.hauler) : null;
+    if (h && veh.load > 0 && veh.load < 0.3 && h.load + veh.load <= trailerCap()) { h.load += veh.load; veh.load = 0; }
+    if (veh.load > 0.01) {
+      if (h) veh.tasks.push({ t: 'waitEscort', f: fi });
+      else pushUnload(veh, fi, null);
+    }
     veh.tasks.push({ t: 'endJob', f: fi });
   } else {
     fs.job = null;
@@ -259,6 +264,29 @@ function pushUnload(veh, fi, resumeCp) {
     : [{ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }];
   if (resumeCp) list.push({ t: 'goto', dest: { k: 'field', f: fi, to: resumeCp } });
   veh.tasks.splice(resumeCp ? 0 : veh.tasks.length, 0, ...list);
+}
+
+// Bahn, in der der Drescher gerade erntet (oder als nächstes, wenn er wendet); null = noch im Vorgewende
+function combineLane(g, d) {
+  if (d < g.lanes[0].d0 - 0.5) return null;
+  for (let i = 0; i < g.lanes.length; i++) {
+    const L = g.lanes[i];
+    if (d <= L.d1 + 0.01) return { i, L, rem: L.d1 - Math.max(d, L.d0), into: d - L.d0 };
+  }
+  const i = g.lanes.length - 1;
+  return { i, L: g.lanes[i], rem: 0, into: d - g.lanes[i].d0 };
+}
+
+// Abfahrer fährt aufs Feld: hinter dem Drescher in den schon geernteten Nachbarstreifen
+const ESCORT_GAP = 18;     // Abstand Fahrspur des Abfahrers zur Bahnkante
+const ESCORT_LEAD = 42;    // Traktor fährt so weit vor der Drescher-Mitte (Anhängerachse neben dem Tank)
+function startEscort(h, fi, g, cl) {
+  const j = S.fields[fi].job;
+  const sgn = cl.L.down ? 1 : -1;
+  const a = cl.L.ua - ESCORT_GAP;
+  const bEdge = sgn > 0 ? g.hw : g.B - g.hw;
+  j.escort = { h: h.id, i: cl.i, a, sgn, on: false };
+  h.tasks.unshift({ t: 'goto', dest: { k: 'field', f: fi, to: g.L2c(a, bEdge) } }, { t: 'escort', f: fi });
 }
 
 function earn(v) { S.money += v; S.earned += v; }
@@ -430,6 +458,20 @@ function blockedBy(v, rev) {
   return null;
 }
 
+// Abstand halten: true = dieses Fahrzeug wartet
+function mustYield(v, rev, dt) {
+  const o = v.ghost > 0 ? null : blockedBy(v, rev);
+  if (v.ghost > 0) v.ghost -= dt;
+  if (o && !(o.blocked === v.id && v.id < o.id)) {
+    v.blocked = o.id;
+    v.wait = (v.wait || 0) + dt;
+    if (v.wait > 4) { v.ghost = 2; v.wait = 0; }
+    return true;
+  }
+  v.blocked = null; v.wait = 0;
+  return false;
+}
+
 function driveStep(v, task, dt) {
   if (!task.legs) { task.legs = planRoute(v, task.dest); task.li = 0; task.d = 0; }
   if (task.li >= task.legs.length) return true;
@@ -437,16 +479,7 @@ function driveStep(v, task, dt) {
   const P = legPath(leg);
   let sp = leg.rev ? REVERSE_SPEED : v.type === 'combine' ? COMBINE_ROAD_SPEED : ROAD_SPEED;
   if (!leg.rev && inField(v.x, v.y, 2)) sp *= 0.55;
-  // Abstand halten
-  const o = v.ghost > 0 ? null : blockedBy(v, leg.rev);
-  if (v.ghost > 0) v.ghost -= dt;
-  if (o && !(o.blocked === v.id && v.id < o.id)) {
-    v.blocked = o.id;
-    v.wait = (v.wait || 0) + dt;
-    if (v.wait > 4) { v.ghost = 2; v.wait = 0; }
-    return false;
-  }
-  v.blocked = null; v.wait = 0;
+  if (mustYield(v, leg.rev, dt)) return false;
   task.d = Math.min(P.len, task.d + sp * dt);
   const p = pathPose(P, task.d);
   setPose(v, p.x, p.y, leg.rev ? p.h + Math.PI : p.h);
@@ -472,12 +505,29 @@ function updateVehicle(v, dt) {
       const g = jobGeom(task.f, j.w);
       if (j.resume != null) { j.done = j.resume; j.resume = null; }
       let speed = jobSpeed(j.kind) * (j.kind === 'ernten' ? wx.work : 1);
-      if (inTurn(g, j.done)) speed *= 0.6;
+      if (inTurn(g, j.done)) {
+        speed *= 0.6;
+        if (mustYield(v, false, dt)) break;
+      }
       const prev = j.done;
       let nd = Math.min(g.total, prev + speed * dt);
       let unloadAt = null;
+      v.waitTank = false;
+      if (j.kind === 'ernten' && j.hauler != null && combineLane(g, prev)) {
+        // Abfahrer kommt aufs Feld: bei vollem Tank warten, mit Abfahrer daneben nicht in die Wende
+        const cl = combineLane(g, prev);
+        if (v.load >= tankCap() - 0.005 && cl.into > 60) { nd = prev; v.waitTank = true; }
+        const e = j.escort, last = g.lanes.length - 1;
+        // mit Abfahrer daneben nicht in die Wende; in der letzten Bahn erst leer überladen.
+        // Gewartet wird vor dem Vorgewende, damit der Abfahrer dort vorbeikommt.
+        const li = e ? e.i : cl.i === last && v.load > 0.3 ? last : -1;
+        if (li >= 0) {
+          const lim = g.lanes[li].d1 - 30;
+          if (nd > lim && prev < g.lanes[li].d1) { nd = Math.max(prev, lim); v.waitTank = true; }
+        }
+      }
       if (j.kind === 'ernten') {
-        const m = g.marks.find((mk) => mk.d > prev && mk.d <= nd);
+        const m = g.marks.find((mk) => mk.d > prev && mk.d <= nd && !(mk.kind === 'lane' && j.hauler != null));
         if (m) {
           const next = fs.harvest.total * (m.area / segArea(g));
           const cap = tankCap();
@@ -539,15 +589,67 @@ function updateVehicle(v, dt) {
       const finished = !j || j.combineDone;
       if (finished) {
         v.tasks.shift();
-        if (j) fs.job = null;
+        if (j) { if (j.escort) j.escort = null; fs.job = null; }
         if (v.load > 0.001) v.tasks.push({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' });
         v.tasks.push({ t: 'goto', dest: { k: 'spot' } }, { t: 'finish' });
-      } else if (v.load >= trailerCap() - 0.01) {
-        const c = j && vehById(j.veh);
-        if (!c || !c.unloading) {
-          v.tasks.unshift({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }, { t: 'goto', dest: { k: 'haul', f: task.f } });
-        }
+        break;
       }
+      const c = vehById(j.veh);
+      const cap = trailerCap(), tank = tankCap();
+      if (c && j.escort == null && v.load < cap - 0.3) {
+        const g = jobGeom(task.f, j.w);
+        const cl = combineLane(g, j.done);
+        const ct = c.tasks[0];
+        const ready = ct && (ct.t === 'work' || ct.t === 'waitEscort') && cl;
+        const lastLane = cl && cl.i === g.lanes.length - 1;
+        const want = ready && cl.into > 50 && (c.load >= 0.4 * tank || (j.workDone && c.load > 0.01) || (lastLane && cl.rem < 220 && c.load > 0.3));
+        if (want && (cl.rem >= 140 || j.workDone || ((c.load >= tank * 0.9 || lastLane) && cl.rem > 20))) { startEscort(v, task.f, g, cl); break; }
+      }
+      // zum Silo, wenn voll – oder schon gut gefüllt, und der Rest der Ernte passt nicht mehr hinein
+      const g = jobGeom(task.f, j.w);
+      const rest = fs.harvest.total * (1 - workedArea(g, j.done) / segArea(g)) + (c ? c.load : 0);
+      if (j.escort == null && !(c && c.unloading) &&
+          (v.load >= cap - 0.3 || (v.load >= cap * 0.6 && v.load + rest > cap && c && c.load < 0.25 * tank && !j.workDone))) {
+        v.tasks.unshift({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }, { t: 'goto', dest: { k: 'haul', f: task.f } });
+      }
+      break;
+    }
+    case 'escort': {
+      const fs = S.fields[task.f];
+      const j = fs.job;
+      const e = j && j.escort;
+      const c = j && vehById(j.veh);
+      if (!e || !c) { if (j) j.escort = null; if (c) c.unloading = false; v.tasks.shift(); break; }
+      const f = FIELDS[task.f], g = jobGeom(task.f, j.w);
+      if (!j.workDone && combineLane(g, j.done).i !== e.i) { c.unloading = false; j.escort = null; v.tasks.shift(); break; }
+      const toB = (x, y) => { const [u, vv] = w2c(f, x, y); return g.hz ? u : vv; };
+      const bc = toB(c.x, c.y), bh = toB(v.x, v.y);
+      const bt = clamp(bc + e.sgn * ESCORT_LEAD, 12, g.B - 12);
+      const diff = (bt - bh) * e.sgn;
+      const nb = diff > 0 ? bh + e.sgn * Math.min(diff, 58 * dt) : bh;
+      const [x, y] = c2w(f, ...g.L2c(e.a, nb));
+      const [x2, y2] = c2w(f, ...g.L2c(e.a, nb + e.sgn));
+      const th = Math.atan2(y2 - y, x2 - x);
+      let dh = th - v.h;
+      while (dh > Math.PI) dh -= 2 * Math.PI;
+      while (dh < -Math.PI) dh += 2 * Math.PI;
+      setPose(v, x, y, v.h + dh * Math.min(1, dt * 5));
+      const cap = trailerCap();
+      if (Math.abs(bt - nb) < 10 && c.load > 0.001 && v.load < cap) {
+        const amt = Math.min(0.6 * dt, c.load, cap - v.load);
+        c.load -= amt; v.load += amt;
+        c.unloading = true; e.on = true;
+      } else c.unloading = false;
+      if (v.load >= cap - 0.02 || (e.on && c.load < 0.02)) {
+        c.unloading = false; j.escort = null; v.tasks.shift();
+      }
+      break;
+    }
+    case 'waitEscort': {
+      const j = S.fields[task.f].job;
+      const h = j && j.hauler != null ? vehById(j.hauler) : null;
+      if (v.load <= 0.02) { v.tasks.shift(); break; }
+      if (!h) { v.tasks.shift(); v.tasks.unshift({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' }); }
       break;
     }
     case 'sell': {
@@ -583,10 +685,11 @@ function tick(dt) {
   if (S.wT <= 0) {
     const r = Math.random();
     const prev = S.weather;
-    if (prev === 'sonne') S.weather = r < 0.55 ? 'sonne' : r < 0.85 ? 'wolken' : 'regen';
-    else if (prev === 'wolken') S.weather = r < 0.35 ? 'sonne' : r < 0.65 ? 'wolken' : 'regen';
-    else S.weather = r < 0.45 ? 'wolken' : r < 0.7 ? 'sonne' : 'regen';
-    S.wT = 25 + Math.random() * 55;
+    if (prev === 'sonne') S.weather = r < 0.5 ? 'sonne' : r < 0.95 ? 'wolken' : 'regen';
+    else if (prev === 'wolken') S.weather = r < 0.55 ? 'sonne' : r < 0.82 ? 'wolken' : 'regen';
+    else S.weather = r < 0.75 ? 'wolken' : 'sonne';
+    // Dauer in Sekunden Echtzeit: Sonne 6–20 min, Wolken 4–10 min, Regen 2–5 min
+    S.wT = S.weather === 'sonne' ? 360 + Math.random() * 840 : S.weather === 'wolken' ? 240 + Math.random() * 360 : 120 + Math.random() * 180;
     if (S.weather === 'regen' && prev !== 'regen') emit('Es fängt an zu regnen – gut für die Pflanzen!', 'rain');
   }
 

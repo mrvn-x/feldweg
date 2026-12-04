@@ -143,39 +143,53 @@ function jobGeom(fi, w) {
     marks.push({ d, kind: 'ring', k });
   }
 
-  // Bahnen
-  const top = hw, bot = H - hw;
+  // Bahnen parallel zur langen Kante. Bahn-Koordinaten: a = quer zu den Bahnen, b = entlang.
+  const hz = f.horiz;
+  const A = hz ? H : W, B = hz ? W : H;
+  const L2c = (a, b) => hz ? [b, a] : [a, b];
+  const addL = (a, b) => { const [u, v] = L2c(a, b); add(u, v); };
+  const top = hw, bot = B - hw;
   const dd = Math.max(14, Math.min(hw - 6, hw * 0.75));
   const lanes = [];
-  for (let ua = hw; ua < W - hw - 1; ua += w) {
-    const ub = Math.min(ua + w, W - hw);
-    lanes.push({ ua, ub, uc: Math.min(ua + w / 2, W - hw - w / 2) });
+  for (let ua = hw; ua < A - hw - 1; ua += w) {
+    const ub = Math.min(ua + w, A - hw);
+    lanes.push({ ua, ub, uc: Math.min(ua + w / 2, A - hw - w / 2) });
   }
   const uturn = (xa, xb, vEdge, out) => {
     const t0 = d, xm = (xa + xb) / 2, a = (xb - xa) / 2;
     const N = 14;
     for (let i = 1; i <= N; i++) {
       const ang = Math.PI * i / N;
-      add(xm - a * Math.cos(ang), vEdge + out * dd * Math.sin(ang));
+      addL(xm - a * Math.cos(ang), vEdge + out * dd * Math.sin(ang));
     }
     turns.push([t0, d]);
   };
-  // von der letzten Vorgewende-Runde (nach Norden) in die erste Bahn (nach Süden)
   const lastC = rings[n - 1].c;
-  add(lastC, top);
-  uturn(lastC, lanes[0].uc, top, -1);
+  if (!hz) {
+    // von der letzten Vorgewende-Runde (nach Norden) in die erste Bahn (nach Süden)
+    add(lastC, top);
+    uturn(lastC, lanes[0].uc, top, -1);
+  } else {
+    // nach Norden bis zur ersten Bahn, dann im Bogen nach Osten hinein
+    const vc = lanes[0].uc, r = Math.min(vc - 4, Math.max(10, hw - lastC));
+    const t0 = d;
+    add(lastC, vc + r);
+    arc(lastC + r, vc + r, r, Math.PI, Math.PI * 1.5);
+    turns.push([t0, d]);
+  }
   lanes.forEach((L, i) => {
     const down = i % 2 === 0;
     const s = d;
-    add(L.uc, down ? bot : top);
-    segs.push({ u0: L.ua, u1: L.ub, v0: top, v1: bot, ax: 'v', dir: down ? 1 : -1, d0: s, d1: d });
+    addL(L.uc, down ? bot : top);
+    const [u0, v0] = L2c(L.ua, top), [u1, v1] = L2c(L.ub, bot);
+    segs.push({ u0, u1, v0, v1, ax: hz ? 'u' : 'v', dir: down ? 1 : -1, d0: s, d1: d });
     L.d0 = s; L.d1 = d; L.down = down;
     if (i < lanes.length - 1) {
       marks.push({ d, kind: 'lane', i });
       uturn(L.uc, lanes[i + 1].uc, down ? bot : top, down ? 1 : -1);
     } else {
       const ext = Math.min(28, hw - 4);
-      add(L.uc, down ? bot + ext : top - ext);
+      addL(L.uc, down ? bot + ext : top - ext);
     }
   });
 
@@ -193,7 +207,7 @@ function jobGeom(fi, w) {
   });
 
   const wp = cp.map(([u, v]) => c2w(f, u, v));
-  const g = { fi, w, n, hw, cp, path: makePath(wp), segs, marks, turns, rings, lanes, W, H, area: W * H };
+  const g = { fi, w, n, hw, cp, hz, A, B, L2c, path: makePath(wp), segs, marks, turns, rings, lanes, W, H, area: W * H };
   g.total = g.path.len;
   return (geomCache[key] = g);
 }
@@ -206,9 +220,12 @@ function inTurn(g, d) {
 // Route im Feld über das Vorgewende (Ring im Abstand q vom Rand)
 function fieldRoute(fi, hw, q, from, to) {
   const f = FIELDS[fi], W = f.w, H = f.h;
+  // Punkte im Bahnbereich verlassen ihn entlang der Bahnen (dort ist schon geerntet bzw. bearbeitet)
   const snap = ([u, v]) => {
-    if (u >= hw - 0.5 && u <= W - hw + 0.5) return [clamp(u, q, W - q), v < H / 2 ? q : H - q];
-    if (v >= hw - 0.5 && v <= H - hw + 0.5) return [u < W / 2 ? q : W - q, clamp(v, q, H - q)];
+    const inU = u >= hw - 0.5 && u <= W - hw + 0.5, inV = v >= hw - 0.5 && v <= H - hw + 0.5;
+    if (inU && inV) return f.horiz ? [u < W / 2 ? q : W - q, clamp(v, q, H - q)] : [clamp(u, q, W - q), v < H / 2 ? q : H - q];
+    if (inU) return [clamp(u, q, W - q), v < H / 2 ? q : H - q];
+    if (inV) return [u < W / 2 ? q : W - q, clamp(v, q, H - q)];
     return [u < W / 2 ? q : W - q, v < H / 2 ? q : H - q];
   };
   const Lw = W - 2 * q, Lh = H - 2 * q, P = 2 * (Lw + Lh);

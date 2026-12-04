@@ -571,15 +571,16 @@ function surfaceColor(desc, x, y, f, u, v) {
   const n = hash(x, y, 11);
   const de = Math.min(u, v, f.w - 1 - u, f.h - 1 - v);
   const head = de < VIS_HL;
-  const row = head ? de : u;
+  const la = f.horiz ? v : u;               // Querkoordinate der Bahnen
+  const row = head ? de : la;
   const rr = row % 3;
-  const tu = (u - VIS_HL) % 90;
+  const tu = (la - VIS_HL) % 90;
   const tram = !head && (tu === 44 || tu === 45 || tu === 53 || tu === 54);
   switch (desc.s) {
     case 'stubble': {
       if (desc.swath) {
         const sw = desc.swath, hw = Math.max(1, Math.ceil(HEADLAND_MIN / sw)) * sw;
-        const off = de < hw ? de % sw : (u - hw) % sw;
+        const off = de < hw ? de % sw : (la - hw) % sw;
         const dc = Math.abs(off - sw / 2);
         if (dc < 2.6) {
           const m = hash(x, y, 14);

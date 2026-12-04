@@ -51,6 +51,7 @@ for (const f of FIELDS) {
   f.dA = f.left ? 1 : -1;                             // Richtung vom Feld zum Weg (x)
   f.xv = f.left ? f.ex + VERGE / 2 : f.ex - VERGE / 2; // Mitte des Grünstreifens
   f.ha = (f.w * f.h * M_PER_PX * M_PER_PX) / 10000;
+  f.horiz = f.w > f.h;                                // Bahnen parallel zur langen Kante
 }
 
 const CROPS = {
@@ -95,7 +96,7 @@ const JOBS = {
 const ROAD_SPEED = 80;
 const COMBINE_ROAD_SPEED = 52;
 const REVERSE_SPEED = 22;
-const DAY_LEN = 120;              // Sekunden Echtzeit pro Spieltag
+const DAY_LEN = 1440;             // Sekunden Echtzeit pro Spieltag (1 Spielstunde = 1 Minute)
 const OFFLINE_CAP = 8 * 3600;
 const START_MONEY = 500;
 

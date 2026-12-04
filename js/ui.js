@@ -143,7 +143,7 @@ function updateSheetDynamic() {
     const v = S.vehicles.find((x) => x.id === j.veh);
     if (v) {
       const t = v.tasks[0];
-      const where = !t ? '' : t.t === 'goto' ? 'fährt' : t.t === 'work' ? 'arbeitet' : t.t === 'overload' ? 'überlädt' : t.t === 'waitHauler' ? 'wartet auf den Abfahrer' : t.t === 'sell' ? 'lädt am Silo ab' : '';
+      const where = !t ? '' : t.t === 'work' && v.unloading ? 'überlädt während der Fahrt' : t.t === 'work' && v.waitTank ? 'wartet auf den Abfahrer' : t.t === 'goto' ? 'fährt' : t.t === 'work' ? 'arbeitet' : t.t === 'overload' ? 'überlädt' : t.t === 'waitHauler' || t.t === 'waitEscort' ? 'wartet auf den Abfahrer' : t.t === 'sell' ? 'lädt am Silo ab' : '';
       detail = `${v.type === 'combine' ? 'Mähdrescher' : 'Traktor'} ${where}`;
       if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${fmtT(tankCap())}`;
       if (j.kind === 'ernten') detail += j.hauler != null ? ' · Abfahrer hilft' : ' · ohne Abfahrer';
