@@ -26,7 +26,9 @@ const shade = (c, k) => [c[0] + k, c[1] + k, c[2] + k];
 // ---------- Geometrie-Hilfen ----------
 const inRect = (x, y, r, pad = 0) => x >= r.x - pad && x < r.x + r.w + pad && y >= r.y - pad && y < r.y + r.h + pad;
 const inYard = (x, y, pad = 0) => inRect(x, y, YARD, pad);
-const inBorder = (x, y) => x < BORDER || y < BORDER || x >= WORLD_W - BORDER || y >= WORLD_H - BORDER;
+const inBorder = (x, y) => x < BORDER || y < BORDER || x >= WORLD_W - BORDER || y >= WORLD_H - BORDER || (x >= WOOD_X0 && x < WOOD_X1);
+// Abstand zum Waldrand-Inneren: < BORDER heißt im Wald (Rand rundherum und Waldstreifen in der Mitte)
+const edgeDist = (x, y) => Math.min(x, y, WORLD_W - 1 - x, WORLD_H - 1 - y, BORDER + Math.max(WOOD_X0 - 1 - x, x - WOOD_X1));
 
 let _creek = null;
 function creekPoints() {
@@ -51,10 +53,12 @@ function creekYAt(x) {
 
 function nearRoad(x, y, pad) {
   if (Math.abs(x - ROAD_X) <= ROAD_HALF + pad && y > BORDER - 20 && y < WORLD_H - BORDER + 20) return true;
+  if (Math.abs(y - FOREST_Y) <= ROAD_HALF + pad && x >= ROAD_X && x <= EAST_X + pad) return true;
+  if (Math.abs(x - EAST_X) <= ROAD_HALF + pad && y >= EAST_Y0 - pad && y <= EAST_Y1 + pad) return true;
   if (Math.abs(y - YARD_Y) <= ROAD_HALF + pad && x >= YARD.x + YARD.w - 4 && x <= ROAD_X) return true;
   if (Math.abs(y - BACK_Y) <= ROAD_HALF + pad && x >= YARD.x + YARD.w - 4 && x <= ROAD_X) return true;
   for (const f of FIELDS) {
-    if (Math.abs(y - f.ey) <= ROAD_HALF + pad && x >= Math.min(f.ex, ROAD_X) - pad && x <= Math.max(f.ex, ROAD_X) + pad) return true;
+    if (Math.abs(y - f.ey) <= ROAD_HALF + pad && x >= Math.min(f.ex, f.rx) - pad && x <= Math.max(f.ex, f.rx) + pad) return true;
   }
   if (Math.abs(y - CHAPEL_Y) <= 8 + pad && x >= ROAD_X && x <= CHAPEL.x + 30) return true;
   return false;
@@ -103,8 +107,8 @@ function buildBackground() {
       if (hash(x, y - 1, 4) > 0.93) k = Math.max(0, k - 1);
       const c = G[k];
       const i = (y * W + x) * 4;
-      if (x < BORDER + 30 || y < BORDER + 30 || x >= W - BORDER - 30 || y >= WORLD_H - BORDER - 30) {
-        const e = Math.min(x, y, W - 1 - x, WORLD_H - 1 - y);
+      const e = edgeDist(x, y);
+      if (e < BORDER + 30) {
         const sh = e < BORDER ? 0.62 : 0.62 + 0.38 * ((e - BORDER) / 30);
         d[i] = c[0] * sh; d[i + 1] = c[1] * sh; d[i + 2] = c[2] * sh;
       } else { d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; }
@@ -114,7 +118,7 @@ function buildBackground() {
 
   // Blumen in der Wiese (kleine Grüppchen)
   const R = rng(7);
-  for (let i = 0; i < 2600; i++) {
+  for (let i = 0; i < 5000; i++) {
     const x = Math.floor(R() * W), y = Math.floor(R() * WORLD_H);
     if (inField(x, y, 10) || inYard(x, y, 6) || nearRoad(x, y, 4) || inBorder(x, y)) continue;
     const t = R();
@@ -130,8 +134,15 @@ function buildBackground() {
   // Feldraine: hohes Gras, Mohn und Kornblumen
   for (const f of FIELDS) {
     for (let y = f.y - 8; y < f.y + f.h + 8; y++) for (let x = f.x - 8; x < f.x + f.w + 8; x++) {
-      if (x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h) continue;
-      const dd = Math.max(f.x - x, x - (f.x + f.w - 1), f.y - y, y - (f.y + f.h - 1));
+      let dd;
+      if (f.poly) {
+        if (inPoly(f.poly, x + 0.5, y + 0.5)) continue;
+        dd = Math.ceil(polyDist(f.poly, x + 0.5, y + 0.5));
+        if (dd > 8) continue;
+      } else {
+        if (x >= f.x && x < f.x + f.w && y >= f.y && y < f.y + f.h) continue;
+        dd = Math.max(f.x - x, x - (f.x + f.w - 1), f.y - y, y - (f.y + f.h - 1));
+      }
       const n = hash(x, y, 3);
       if (dd <= 2) B.put(x, y, n < 0.4 ? [96, 82, 54] : n < 0.75 ? [72, 96, 44] : [84, 110, 50]);
       else if (dd <= 8) {
@@ -175,10 +186,19 @@ function drawRoads(B) {
   const y0 = BORDER - 30, y1 = WORLD_H - BORDER + 30;
   for (let y = y0; y < y1; y++) for (let x = ROAD_X - ROAD_HALF; x <= ROAD_X + ROAD_HALF; x++) B.put(x, y, trackColor(x, y, x - ROAD_X));
   // Zufahrten zu den Feldern
+  // Waldweg nach Osten und die Waldstraße
+  for (let x = ROAD_X + ROAD_HALF - 1; x <= EAST_X + ROAD_HALF; x++) for (let y = FOREST_Y - ROAD_HALF; y <= FOREST_Y + ROAD_HALF; y++) B.put(x, y, trackColor(x, y, y - FOREST_Y));
+  for (let y = EAST_Y0 - ROAD_HALF; y <= EAST_Y1 + ROAD_HALF; y++) for (let x = EAST_X - ROAD_HALF; x <= EAST_X + ROAD_HALF; x++) {
+    if (Math.abs(y - FOREST_Y) <= ROAD_HALF - 2) continue;
+    // abgerundete Enden (Wendeplatz)
+    const ey = y < EAST_Y0 ? EAST_Y0 - y : y > EAST_Y1 ? y - EAST_Y1 : 0;
+    if (Math.hypot(x - EAST_X, ey) > ROAD_HALF + 0.5) continue;
+    B.put(x, y, trackColor(x, y, x - EAST_X));
+  }
   for (const f of FIELDS) {
-    const xa = Math.min(f.ex, ROAD_X), xb = Math.max(f.ex, ROAD_X);
+    const xa = Math.min(f.ex, f.rx), xb = Math.max(f.ex, f.rx);
     for (let x = xa; x <= xb; x++) for (let y = f.ey - ROAD_HALF; y <= f.ey + ROAD_HALF; y++) {
-      if (Math.abs(x - ROAD_X) <= ROAD_HALF - 2) continue;
+      if (Math.abs(x - f.rx) <= ROAD_HALF - 2) continue;
       B.put(x, y, trackColor(x, y, y - f.ey));
     }
     // ausgefahrene Stelle für den Abfahrer
@@ -478,16 +498,16 @@ function drawTrees(B, cp) {
     !cp.some(([cx, cy]) => Math.abs(cx - x) < r + 12 && Math.abs(cy - y) < r + 12);
 
   // Waldgürtel
-  for (let i = 0; i < 5200; i++) {
+  for (let i = 0; i < 9000; i++) {
     const x = R() * WORLD_W, y = R() * WORLD_H;
     if (!inBorder(x, y)) continue;
     const r = 12 + Math.floor(R() * 13);
     if (ok(x, y, 0)) trees.push({ x, y, r, kind: R() < 0.42 ? 'fir' : R() < 0.5 ? 'beech' : 'oak' });
   }
   // Waldrand-Büsche
-  for (let i = 0; i < 2400; i++) {
+  for (let i = 0; i < 4200; i++) {
     const x = R() * WORLD_W, y = R() * WORLD_H;
-    const e = Math.min(x, y, WORLD_W - x, WORLD_H - y);
+    const e = edgeDist(x, y);
     if (e < BORDER - 6 || e > BORDER + 16) continue;
     const r = 5 + Math.floor(R() * 6);
     if (ok(x, y, r)) trees.push({ x, y, r, kind: 'bush' });
@@ -502,7 +522,7 @@ function drawTrees(B, cp) {
     }
   }
   // einzelne Bäume und Büsche in der Wiese
-  for (let i = 0; i < 700; i++) {
+  for (let i = 0; i < 1300; i++) {
     const x = R() * WORLD_W, y = R() * WORLD_H, r = 5 + Math.floor(R() * 16);
     if (ok(x, y, r)) trees.push({ x, y, r, kind: r < 9 ? 'bush' : R() < 0.15 ? 'fir' : R() < 0.5 ? 'beech' : 'oak' });
   }
@@ -573,9 +593,9 @@ function drawExtras(B) {
 // desc: { s: 'stubble'|'cultivated'|'sown', crop, stage(0..4), fert, swath (Schwadbreite, 0 = keine) }
 // u = Abstand zur Wegseite, v = Abstand zur Nordkante (Feldkoordinaten)
 const VIS_HL = 40;
-function surfaceColor(desc, x, y, f, u, v) {
+function surfaceColor(desc, x, y, f, u, v, dEdge) {
   const n = hash(x, y, 11);
-  const de = Math.min(u, v, f.w - 1 - u, f.h - 1 - v);
+  const de = dEdge != null ? dEdge : Math.min(u, v, f.w - 1 - u, f.h - 1 - v);
   const head = de < VIS_HL;
   const la = f.horiz ? v : u;               // Querkoordinate der Bahnen
   const row = head ? de : la;
@@ -585,7 +605,7 @@ function surfaceColor(desc, x, y, f, u, v) {
   switch (desc.s) {
     case 'stubble': {
       if (desc.swath) {
-        const sw = desc.swath, hw = Math.max(1, Math.ceil(HEADLAND_MIN / sw)) * sw;
+        const sw = desc.swath, hw = Math.max(1, Math.ceil((HEADLAND_MIN - 3) / sw)) * sw;
         const off = de < hw ? de % sw : (la - hw) % sw;
         const dc = Math.abs(off - sw / 2);
         if (dc < 2.6) {

@@ -13,11 +13,14 @@ const HITCH = 13;                                 // Zugmaul hinter der Traktorm
 const TRAIL_LB = { trailer: 34, baler: 26 };      // Zugmaul → Achse des Anhängers
 const PAINT_OFF = { grubbern: -20, saeen: -22, duengen: -16, ernten: 28, pressen: -30 };
 
-function freshState() {
-  const fields = FIELDS.map((f) => ({
+function freshField(f) {
+  return {
     owned: f.price === 0, s: 'stubble', crop: null, growth: 0, fert: false, swath: 0,
     bales: [], job: null, plan: null, ripeNotified: false,
-  }));
+  };
+}
+function freshState() {
+  const fields = FIELDS.map(freshField);
   fields[0].swath = 25;
   fields[1].s = 'sown'; fields[1].crop = 'weizen'; fields[1].growth = 0.86;
   return {
@@ -100,6 +103,8 @@ function load() {
     if (d.v !== 3 && d.v !== 4) return false;
     S = d;
     if (d.v === 3) migrate3();
+    // neue Felder (größere Karte) ergänzen
+    for (let i = S.fields.length; i < FIELDS.length; i++) S.fields.push(freshField(FIELDS[i]));
     S.stats = Object.assign(freshStats(), S.stats || {});
     return true;
   } catch (e) { return false; }
@@ -178,12 +183,12 @@ function workedArea(g, dp) {
   for (const s of g.segs) {
     if (dp <= s.d0) continue;
     const fr = Math.min(1, (dp - s.d0) / (s.d1 - s.d0 || 1));
-    a += fr * (s.u1 - s.u0) * (s.v1 - s.v0);
+    a += fr * s.area;
   }
   return a;
 }
 function segArea(g) {
-  if (g.segArea == null) g.segArea = g.segs.reduce((a, s) => a + (s.u1 - s.u0) * (s.v1 - s.v0), 0);
+  if (g.segArea == null) g.segArea = g.segs.reduce((a, s) => a + s.area, 0);
   return g.segArea;
 }
 
@@ -386,8 +391,15 @@ function startEscort(h, fi, g, cl) {
   const j = S.fields[fi].job;
   const sgn = cl.L.down ? 1 : -1;
   const a = cl.L.ua - ESCORT_GAP;
-  const bEdge = sgn > 0 ? g.hw : g.B - g.hw;
-  j.escort = { h: h.id, i: cl.i, a, sgn, on: false };
+  const bEdge = cl.L.bs;
+  let lo = 12, hi = g.B - 12;
+  if (g.poly) {
+    // Fahrspur des Abfahrers bleibt im Feld (Abschnitt neben der Bahn)
+    const vs = polyCutV(polyOff(fi, 10), a), mid = (cl.L.b0 + cl.L.b1) / 2;
+    lo = cl.L.b0; hi = cl.L.b1;
+    for (let i = 0; i + 1 < vs.length; i += 2) if (vs[i] <= mid && vs[i + 1] >= mid) { lo = vs[i]; hi = vs[i + 1]; }
+  }
+  j.escort = { h: h.id, i: cl.i, a, sgn, on: false, lo, hi };
   // etwas in den geernteten Streifen hinein, damit der Abfahrer gerade auf der Spur ankommt
   h.tasks.unshift({ t: 'goto', dest: { k: 'field', f: fi, to: g.L2c(a, bEdge + sgn * 24) } }, { t: 'escort', f: fi });
 }
@@ -423,6 +435,17 @@ function fieldRouteParams(fi) {
 }
 
 const roadEdge = (side) => ROAD_X + side * ROAD_HALF;   // side: -1 = westlich, +1 = östlich
+const fRoadEdge = (f) => f.rx - f.dA * ROAD_HALF;         // Wegkante an der Feldseite
+// Felder an der Waldstraße: vom Hauptweg über den Waldweg (Rechtsverkehr)
+const eastLaneX = (f) => EAST_X + (f.ey > FOREST_Y ? -LANE_O : LANE_O);
+function eastOut(f) {   // Punkte von der Waldstraße zurück zur Ostkante des Hauptwegs
+  const lx = EAST_X + (f.ey > FOREST_Y ? LANE_O : -LANE_O), y = FOREST_Y - LANE_O;
+  return [[lx, f.ey + LANE_O * f.dA], [lx, y], [ROAD_X + ROAD_HALF, y]];
+}
+function eastIn(f) {    // von der Ostkante des Hauptwegs bis vor die Zufahrt
+  const lx = eastLaneX(f), y = FOREST_Y + LANE_O;
+  return [[ROAD_X + ROAD_HALF, y], [lx, y], [lx, f.ey - LANE_O * f.dA]];
+}
 // Fahrspuren auf dem Hof (Rechtsverkehr)
 const HOF_W = YARD_Y - LANE_O, HOF_E = YARD_Y + LANE_O;      // Hofgasse nach Westen / Osten
 const BACK_W = BACK_Y - LANE_O, BACK_E = BACK_Y + LANE_O;    // Hinterweg nach Westen / Osten
@@ -476,15 +499,16 @@ function planRoute(v, dest) {
   }
   if (loc.k === 'field' && dest.k === 'ovl' && loc.f === dest.f) {
     const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
-    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [Math.min(34, q), f.h / 2]).map(([u, vv]) => c2w(f, u, vv)));
-    add([c2w(f, 0, f.h / 2), [f.xv, f.ey]]);
+    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), gateC(f, Math.min(34, q))).map(([u, vv]) => c2w(f, u, vv)));
+    add([[f.ex, f.ey], [f.xv, f.ey]]);
     return [{ pts: smooth(fwd, 14), rev: false }];
   }
   if (loc.k === 'ovl' && dest.k === 'field' && loc.f === dest.f) {
     const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
-    const s = dest.to[1] < f.h / 2 ? 1 : -1;
-    const back = [q, f.h / 2 + 34 * s];
-    legs.push({ pts: smooth([[v.x, v.y], c2w(f, q, f.h / 2), c2w(f, back[0], back[1])], 22), rev: true });
+    const tw = c2w(f, dest.to[0], dest.to[1]);
+    const s = tw[1] < f.ey ? 1 : -1;
+    const back = gateC(f, q, 34 * s);
+    legs.push({ pts: smooth([[v.x, v.y], [f.ex - f.dA * q, f.ey], c2w(f, back[0], back[1])], 22), rev: true });
     const p = c2w(f, back[0], back[1]);
     const pts = [p, ...toField(loc.f, hw, q, back, dest).map(([u, vv]) => c2w(f, u, vv))];
     legs.push({ pts: smooth(pts, 14), rev: false });
@@ -508,15 +532,16 @@ function planRoute(v, dest) {
     add(smooth([[v.x, v.y], [AISLE_S, HOF_W], [AISLE_S, BACK_E], [roadEdge(-1), BACK_E]], 22).slice(1));
   } else if (loc.k === 'field') {
     const f = FIELDS[loc.f], { hw, q } = fieldRouteParams(loc.f);
-    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), [0, f.h / 2 + LANE_O * f.dA]).map(([u, vv]) => c2w(f, u, vv)));
-    add([[roadEdge(-f.dA), f.ey + LANE_O * f.dA]]);
+    add(fieldRoute(loc.f, hw, q, w2c(f, v.x, v.y), gateC(f, 0, LANE_O * f.dA)).map(([u, vv]) => c2w(f, u, vv)));
+    add([[fRoadEdge(f), f.ey + LANE_O * f.dA]]);
   } else if (loc.k === 'ovl') {
     const f = FIELDS[loc.f];
-    add([[f.xv + f.dA * 12, f.ey + LANE_O * f.dA], [roadEdge(-f.dA), f.ey + LANE_O * f.dA]]);
+    add([[f.xv + f.dA * 12, f.ey + LANE_O * f.dA], [fRoadEdge(f), f.ey + LANE_O * f.dA]]);
   } else if (loc.k === 'haul') {
     const f = FIELDS[loc.f];
     const y = f.ey + 116;
-    add(smooth([[v.x, v.y], [f.xv, y], [ROAD_X + LANE_O, y], [ROAD_X + LANE_O, y - 30]], 24).slice(1));
+    const lx = f.east ? EAST_X + (f.ey > FOREST_Y ? LANE_O : -LANE_O) : ROAD_X + LANE_O;
+    add(smooth([[v.x, v.y], [f.xv, y], [lx, y], [lx, y - 30]], 24).slice(1));
   }
 
   // --- Einfahrt (Punkte ab der Wegkante) ---
@@ -530,24 +555,32 @@ function planRoute(v, dest) {
     ent = smooth([[roadEdge(-1), HOF_W], [o.x, HOF_W], [o.x, SLOT_HITCH_Y + HITCH]], 30);
   } else if (dest.k === 'field') {
     const f = FIELDS[dest.f], { hw, q } = fieldRouteParams(dest.f);
-    ent = [[roadEdge(-f.dA), f.ey - LANE_O * f.dA],
-      ...toField(dest.f, hw, q, [0, f.h / 2 - LANE_O * f.dA], dest).map(([u, vv]) => c2w(f, u, vv))];
+    ent = [[fRoadEdge(f), f.ey - LANE_O * f.dA],
+      ...toField(dest.f, hw, q, gateC(f, 0, -LANE_O * f.dA), dest).map(([u, vv]) => c2w(f, u, vv))];
   } else if (dest.k === 'haul') {
     const f = FIELDS[dest.f];
-    ent = smooth([[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey + 84]], 16);
+    ent = smooth([[fRoadEdge(f), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey + 84]], 16);
   } else if (dest.k === 'ovl') {
     const f = FIELDS[dest.f];
-    ent = [[roadEdge(-f.dA), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey]];
+    ent = [[fRoadEdge(f), f.ey - LANE_O * f.dA], [f.xv, f.ey - LANE_O * f.dA], [f.xv, f.ey]];
+  }
+  const fk = (o) => o.k === 'field' || o.k === 'haul' || o.k === 'ovl';
+  const srcE = fk(loc) && FIELDS[loc.f].east, dstE = fk(dest) && FIELDS[dest.f].east;
+  let rx = ROAD_X;
+  if (srcE && dstE) rx = EAST_X;   // beide an der Waldstraße: direkt dort entlang
+  else {
+    if (srcE) { const o = eastOut(FIELDS[loc.f]); add(loc.k === 'haul' ? o.slice(1) : o); }
+    if (dstE) ent = [...eastIn(FIELDS[dest.f]), ...ent];
   }
 
   // --- Feldweg ---
   const E = fwd[fwd.length - 1], I = ent[0];
   const dy = I[1] - E[1];
   if (Math.abs(dy) < 26) {
-    const s = E[0] < ROAD_X ? 1 : -1;
-    add([[ROAD_X + s * 10, E[1]], [ROAD_X + s * 10, I[1]]]);
+    const s = E[0] < rx ? 1 : -1;
+    add([[rx + s * 10, E[1]], [rx + s * 10, I[1]]]);
   } else {
-    const lx = ROAD_X - LANE_O * Math.sign(dy);
+    const lx = rx - LANE_O * Math.sign(dy);
     add([[lx, E[1]], [lx, I[1]]]);
   }
   add(ent);
@@ -770,7 +803,7 @@ function updateVehicle(v, dt) {
         const e = j.escort, last = g.lanes.length - 1;
         // mit Abfahrer daneben nicht in die Wende; in der letzten Bahn erst leer überladen.
         // Gewartet wird vor dem Vorgewende, damit der Abfahrer dort vorbeikommt.
-        const li = e ? e.i : cl.i === last && v.load > 0.3 ? last : -1;
+        const li = e ? e.i : cl.i === last && v.load > 0.3 && cl.L.d1 - cl.L.d0 > 160 ? last : -1;
         if (li >= 0) {
           const lim = g.lanes[li].d1 - 30;
           if (nd > lim && prev < g.lanes[li].d1) { nd = Math.max(prev, lim); v.waitTank = true; }
@@ -838,6 +871,9 @@ function updateVehicle(v, dt) {
       const j = fs.job;
       const finished = !j || j.combineDone;
       if (finished) {
+        // erst losfahren, wenn der Drescher Abstand hat (sonst fahren beide durcheinander)
+        const cv = j && vehById(j.veh);
+        if (cv && cv.blocked !== v.id && (task.hold || 0) < 25 && Math.hypot(cv.x - v.x, cv.y - v.y) < 120) { task.hold = (task.hold || 0) + dt; break; }
         v.tasks.shift();
         if (j) { if (j.escort) j.escort = null; fs.job = null; }
         if (v.load > 0.001) v.tasks.push({ t: 'goto', dest: { k: 'silo' } }, { t: 'sell' });
@@ -853,7 +889,8 @@ function updateVehicle(v, dt) {
         const ready = ct && (ct.t === 'work' || ct.t === 'waitEscort') && cl;
         const lastLane = cl && cl.i === g.lanes.length - 1;
         const want = ready && cl.into > 50 && (c.load >= 0.4 * tank || (j.workDone && c.load > 0.01) || (lastLane && cl.rem < 220 && c.load > 0.3));
-        if (want && (cl.rem >= 140 || j.workDone || ((c.load >= tank * 0.9 || lastLane) && cl.rem > 20))) { startEscort(v, task.f, g, cl); break; }
+        const longL = cl && cl.L.d1 - cl.L.d0 > 160;
+        if (want && (cl.rem >= 140 || j.workDone || ((c.load >= tank * 0.9 || lastLane) && cl.rem > 20 && longL))) { startEscort(v, task.f, g, cl); break; }
       }
       // zum Silo, wenn voll – oder schon gut gefüllt, und der Rest der Ernte passt nicht mehr hinein
       const g = jobGeom(task.f, j.w, j.tr);
@@ -874,7 +911,7 @@ function updateVehicle(v, dt) {
       if (!j.workDone && combineLane(g, j.done).i !== e.i) { c.unloading = false; j.escort = null; v.tasks.shift(); break; }
       const toB = (x, y) => { const [u, vv] = w2c(f, x, y); return g.hz ? u : vv; };
       const bc = toB(c.x, c.y), bh = toB(v.x, v.y);
-      const bt = clamp(bc + e.sgn * ESCORT_LEAD, 12, g.B - 12);
+      const bt = clamp(bc + e.sgn * ESCORT_LEAD, e.lo != null ? e.lo : 12, e.hi != null ? e.hi : g.B - 12);
       const diff = (bt - bh) * e.sgn;
       const nb = diff > 0 ? bh + e.sgn * Math.min(diff, 58 * dt) : bh;
       const [x, y] = c2w(f, ...g.L2c(e.a, nb));

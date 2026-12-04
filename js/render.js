@@ -5,7 +5,7 @@ const R = {
   canvas: null, ctx: null, dpr: 1, W: 0, H: 0,
   cam: { x: 0, y: 0, z: 1 },     // z = Bildschirm-px (CSS) pro Welt-px
   bg: null,
-  fieldCv: [], fieldImg: [], painted: [],
+  fieldCv: [], fieldImg: [], painted: [], pinfo: [],
   particles: [], rain: [],
   selected: -1,
 };
@@ -84,11 +84,37 @@ function screenToWorld(sx, sy) {
 
 // ---------- Felder malen ----------
 // Rechteck in Feld-Pixeln (lx, ly) mit einer Oberfläche füllen
-function paintLocal(i, desc, lx0, ly0, lx1, ly1) {
+// Vieleck-Felder: je Pixel Feldkoordinaten, Randabstand und ob innen (einmal berechnet)
+function polyInfo(i) {
+  if (R.pinfo[i]) return R.pinfo[i];
+  const f = FIELDS[i], N = f.w * f.h;
+  const pi = { u: new Int16Array(N), v: new Int16Array(N), de: new Int16Array(N), in: new Uint8Array(N) };
+  for (let ly = 0; ly < f.h; ly++) for (let lx = 0; lx < f.w; lx++) {
+    const x = f.x + lx + 0.5, y = f.y + ly + 0.5, k = ly * f.w + lx;
+    if (!inPoly(f.poly, x, y)) continue;
+    const [u, v] = w2c(f, x, y);
+    pi.in[k] = 1; pi.u[k] = Math.floor(u); pi.v[k] = Math.floor(v); pi.de[k] = Math.floor(polyDist(f.poly, x, y));
+  }
+  return (R.pinfo[i] = pi);
+}
+function paintLocal(i, desc, lx0, ly0, lx1, ly1, test) {
   const f = FIELDS[i];
   const d = R.fieldImg[i].data;
   lx0 = Math.max(0, Math.floor(lx0)); ly0 = Math.max(0, Math.floor(ly0));
   lx1 = Math.min(f.w, Math.ceil(lx1)); ly1 = Math.min(f.h, Math.ceil(ly1));
+  if (f.poly) {
+    const pi = polyInfo(i);
+    for (let ly = ly0; ly < ly1; ly++) {
+      for (let lx = lx0; lx < lx1; lx++) {
+        const k = ly * f.w + lx, q = k * 4;
+        if (!pi.in[k]) { d[q + 3] = 0; continue; }
+        if (test && !test(pi.u[k] + 0.5, pi.v[k] + 0.5)) continue;
+        const c = surfaceColor(desc, f.x + lx, f.y + ly, f, pi.u[k], pi.v[k], pi.de[k]);
+        d[q] = c[0]; d[q + 1] = c[1]; d[q + 2] = c[2]; d[q + 3] = 255;
+      }
+    }
+    return;
+  }
   for (let ly = ly0; ly < ly1; ly++) {
     for (let lx = lx0; lx < lx1; lx++) {
       const u = f.left ? f.w - 1 - lx : lx;
@@ -108,11 +134,26 @@ function paintCanon(i, desc, u0, u1, v0, v1) {
 // bearbeiteter Teil einer Bahn bis Strecke dp: [Anfang, Ende) entlang der Achse
 function segSpan(s, dp) {
   const fr = Math.max(0, Math.min(1, (dp - s.d0) / (s.d1 - s.d0 || 1)));
-  const L = s.ax === 'v' ? s.v1 - s.v0 : s.u1 - s.u0;
+  const L = s.q ? s.len : s.ax === 'v' ? s.v1 - s.v0 : s.u1 - s.u0;
   return fr * L;
 }
 function paintSegStrip(i, s, desc, l0, l1) {
   if (l1 <= l0) return;
+  if (s.q) {
+    // schräger Streifen: Ecken in Weltkoordinaten → Pixelbereich, dann je Pixel in Feldkoordinaten prüfen
+    const f = FIELDS[i], [ox, oy] = s.o, [tx, ty] = s.t, [nx, ny] = s.n;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const [a, b] of [[l0, 0], [l1, 0], [l0, s.wid], [l1, s.wid]]) {
+      const [x, y] = c2w(f, ox + tx * a + nx * b, oy + ty * a + ny * b);
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+    }
+    paintLocal(i, desc, x0 - f.x - 1, y0 - f.y - 1, x1 - f.x + 1, y1 - f.y + 1, (u, v) => {
+      const du = u - ox, dv = v - oy;
+      const a = du * tx + dv * ty, b = du * nx + dv * ny;
+      return a >= l0 && a < l1 && b >= 0 && b <= s.wid;
+    });
+    return;
+  }
   if (s.ax === 'v') {
     if (s.dir > 0) paintCanon(i, desc, s.u0, s.u1, s.v0 + l0, s.v0 + l1);
     else paintCanon(i, desc, s.u0, s.u1, s.v1 - l1, s.v1 - l0);
@@ -347,7 +388,13 @@ function draw(dt) {
 
   // Nicht gekaufte Felder abdunkeln
   ctx.fillStyle = 'rgba(40,30,20,0.26)';
-  FIELDS.forEach((f, i) => { if (!S.fields[i].owned) ctx.fillRect(f.x, f.y, f.w, f.h); });
+  FIELDS.forEach((f, i) => {
+    if (S.fields[i].owned) return;
+    if (!f.poly) { ctx.fillRect(f.x, f.y, f.w, f.h); return; }
+    ctx.beginPath();
+    f.poly.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath(); ctx.fill();
+  });
 
   // Strohballen
   const bale = baleSprite();
@@ -382,9 +429,23 @@ function draw(dt) {
   // Auswahl
   if (R.selected >= 0) {
     const f = FIELDS[R.selected];
-    const t = (performance.now() / 90) | 0;
+    const t = ((performance.now() / 90) | 0) % 6000;
     ctx.fillStyle = '#ffd45a';
     const s = Math.max(1, Math.round(1.5 / R.cam.z));
+    if (f.poly) {
+      // Lauflicht entlang der Kanten, etwas außerhalb
+      let ar = 0;
+      f.poly.forEach(([x0, y0], k) => { const [x1, y1] = f.poly[(k + 1) % f.poly.length]; ar += x0 * y1 - x1 * y0; });
+      const P = offsetPoly(f.poly, ar > 0 ? -s : s);
+      let acc = 0;
+      P.forEach((a, k) => {
+        const b = P[(k + 1) % P.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        for (let d = 0; d < L; d += s) {
+          if ((((acc + d) / s | 0) - t) % 6 < 3 && (((acc + d) / s | 0) - t) % 6 >= 0) ctx.fillRect(Math.round(a[0] + (b[0] - a[0]) * d / L - s / 2), Math.round(a[1] + (b[1] - a[1]) * d / L - s / 2), s, s);
+        }
+        acc += L;
+      });
+    } else
     for (let x = f.x - s; x <= f.x + f.w; x += s) {
       if (((x / s | 0) + t) % 6 < 3) { ctx.fillRect(x, f.y - s, s, s); ctx.fillRect(x, f.y + f.h, s, s); }
     }
@@ -447,7 +508,7 @@ function draw(dt) {
   // Feldnamen
   const fsz = Math.round(Math.max(13, Math.min(18, 11 + R.cam.z * 4)) * dpr);
   FIELDS.forEach((f, i) => {
-    const cx = ((f.x + f.w / 2) - R.cam.x) * z, cy = ((f.y + f.h / 2) - R.cam.y) * z;
+    const cx = (f.cx - R.cam.x) * z, cy = (f.cy - R.cam.y) * z;
     if (cx < -200 * dpr || cy < -50 * dpr || cx > R.canvas.width + 200 * dpr || cy > R.canvas.height + 50 * dpr) return;
     const fs = S.fields[i];
     drawLabel(ctx, f.name, cx, cy - fsz * 0.62, fsz, '#fff6e2', 700);

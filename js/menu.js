@@ -143,7 +143,7 @@ function shareSave() {
 function importSave(txt) {
   let d = null;
   try { d = JSON.parse(String(txt).trim()); } catch (e) { d = null; }
-  const ok = d && (d.v === 3 || d.v === 4) && Array.isArray(d.fields) && d.fields.length === FIELDS.length && Array.isArray(d.vehicles) && typeof d.money === 'number';
+  const ok = d && (d.v === 3 || d.v === 4) && Array.isArray(d.fields) && d.fields.length <= FIELDS.length && Array.isArray(d.vehicles) && typeof d.money === 'number';
   if (!ok) { MENU.msg = 'Das ist kein gültiger Feldweg-Spielstand.'; renderMenu(); return; }
   if (!confirm('Den aktuellen Spielstand durch den geladenen ersetzen?')) return;
   d.last = Date.now();
