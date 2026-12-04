@@ -24,6 +24,8 @@ function initInput(cv) {
       const [a, b] = [...pts.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       R.cam.z = Math.max(minZoom(), Math.min(maxZoom(), pinch.z * d / pinch.d));
+      UI.followZoom = 0;
+      if (UI.follow != null) return;
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
       R.cam.x = pinch.mid.x - mx / R.cam.z;
       R.cam.y = pinch.mid.y - my / R.cam.z;
@@ -32,6 +34,7 @@ function initInput(cv) {
       const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
       if (tap && Math.hypot(dx, dy) > 8) tap.moved = true;
       if (!tap || tap.moved) {
+        stopFollow();
         R.cam.x = pan.cx - dx / R.cam.z;
         R.cam.y = pan.cy - dy / R.cam.z;
         clampCam();
@@ -54,6 +57,7 @@ function initInput(cv) {
     e.preventDefault();
     const w = screenToWorld(e.clientX, e.clientY);
     R.cam.z = Math.max(minZoom(), Math.min(maxZoom(), R.cam.z * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+    if (UI.follow != null) return;
     R.cam.x = w.x - e.clientX / R.cam.z;
     R.cam.y = w.y - e.clientY / R.cam.z;
     clampCam();
@@ -64,9 +68,16 @@ function initInput(cv) {
 
 function onMapTap(sx, sy) {
   const w = screenToWorld(sx, sy);
-  // Fahrzeug angetippt? → dessen Feld wählen
+  // Fahrzeug angetippt? → Kamera folgt ihm (und dessen Feld wird gewählt)
+  let best = null, bd = 24;
   for (const v of S.vehicles) {
-    if (v.job != null && Math.hypot(v.x - w.x, v.y - w.y) < 22) { selectField(v.job); return; }
+    const d = Math.min(Math.hypot(v.x - w.x, v.y - w.y), v.tool && TRAILED[v.tool] ? Math.hypot(v.ax - w.x, v.ay - w.y) : 1e9);
+    if (d < bd) { bd = d; best = v; }
+  }
+  if (best) {
+    startFollow(best.id);
+    if (best.job != null) selectField(best.job);
+    return;
   }
   const f = inField(w.x, w.y, 4);
   selectField(f ? f.id : -1);
@@ -108,11 +119,12 @@ function start() {
     dt = Math.min(dt, 0.1);
     let sim = dt * UI.speed;
     while (sim > 0) { const d = Math.min(0.05, sim); tick(d); sim -= d; }
+    followStep(dt);
     draw(dt);
     showToasts();
     devFrame(dt);
     uiAcc += dt; slowAcc += dt;
-    if (uiAcc > 0.2) { uiAcc = 0; updateHud(); renderSheet(); renderShop(); resize(); if (DEV.open) updateDevDynamic(); }
+    if (uiAcc > 0.2) { uiAcc = 0; updateHud(); renderSheet(); renderShop(); resize(); if (DEV.open) updateDevDynamic(); updateFollowBar(); }
     if (slowAcc > 1) { slowAcc = 0; updateMenuDynamic(); }
     requestAnimationFrame(frame);
   }

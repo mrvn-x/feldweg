@@ -1,7 +1,40 @@
 'use strict';
 // ---------- Oberfläche ----------
 
-const UI = { pickCrop: false, sheetKey: '', shopOpen: false, shopKey: '', speed: 1 };
+const UI = { pickCrop: false, sheetKey: '', shopOpen: false, shopKey: '', speed: 1, follow: null };
+
+// ---------- Fahrzeuge: Name und Tätigkeit ----------
+function vehicleName(v) {
+  if (v.type === 'combine') return 'Mähdrescher';
+  const n = S.vehicles.filter((x) => x.type === 'tractor').indexOf(v) + 1;
+  return `Traktor ${n}${v.tool ? ' mit ' + TOOLS[v.tool].name : ''}`;
+}
+function vehicleDoing(v) {
+  const t = v.tasks[0];
+  if (!t) return 'steht auf dem Hof';
+  const job = v.job != null ? S.fields[v.job].job : null;
+  const isHauler = job && job.hauler === v.id;
+  switch (t.t) {
+    case 'work':
+      if (v.unloading) return 'überlädt während der Fahrt';
+      if (v.waitTank) return 'wartet auf den Abfahrer';
+      return job ? { grubbern: 'grubbert', saeen: 'sät', duengen: 'düngt', ernten: 'erntet', pressen: 'presst Stroh' }[job.kind] : 'arbeitet';
+    case 'goto': {
+      const k = t.dest.k;
+      if (k === 'spot') return 'fährt zurück zum Hof';
+      if (k === 'silo') return 'fährt zum Silo';
+      if (k === 'haul') return 'fährt zum Feldrand';
+      if (k === 'ovl') return 'fährt zum Überladen an den Feldrand';
+      return isHauler ? 'fährt zum Mähdrescher' : 'fährt zum Feld';
+    }
+    case 'escort': return v.load > 0 && S.vehicles.some((c) => c.unloading) ? 'wird beladen' : 'fährt neben den Mähdrescher';
+    case 'haul': return 'wartet auf den Mähdrescher';
+    case 'overload': return 'überlädt';
+    case 'waitHauler': case 'waitEscort': return 'wartet auf den Abfahrer';
+    case 'sell': return 'lädt am Silo ab';
+    default: return 'ist unterwegs';
+  }
+}
 const $ = (s) => document.querySelector(s);
 
 const WEATHER_ICON = { sonne: '☀', wolken: '☁', regen: '☂' };
@@ -36,6 +69,7 @@ function sheetModel() {
     afford: acts.map((a) => a === 'saeen' ? 1 : S.money >= jobCost(i, a)).join(),
     affordField: !fs.owned && S.money >= FIELDS[i].price,
     tools: JSON.stringify(S.tools), crops: JSON.stringify(S.crops),
+    follow: UI.follow, fv: fs.job ? [fs.job.veh, fs.job.hauler] : null,
   };
 }
 
@@ -53,7 +87,10 @@ function renderSheet() {
       ${UI.installHint ? `<div class="sheet-row install-row"><span>Als App installieren: unten auf <b>Teilen</b>, dann <b>„Zum Home-Bildschirm“</b>.</span><button class="x" data-act="installClose">×</button></div>` : ''}
       <div class="sheet-row">
         <div class="pill" data-dyn="crew"></div>
-        <button class="btn gold" data-act="shop">Hof &amp; Fuhrpark</button>
+        <div class="btns">
+          <button class="btn" data-act="followAny" aria-label="Fahrzeugen folgen">📷</button>
+          <button class="btn gold" data-act="shop">Hof &amp; Fuhrpark</button>
+        </div>
       </div>`;
     updateSheetDynamic();
     return;
@@ -76,7 +113,13 @@ function renderSheet() {
     <div class="detail" data-dyn="detail"></div>`;
 
   if (fs.job) {
-    // läuft
+    const ids = [fs.job.veh, fs.job.hauler].filter((x) => x != null);
+    html += `<div class="chips">${ids.map((id) => {
+      const v = vehById(id);
+      if (!v) return '';
+      const label = v.type === 'combine' ? 'Mähdrescher' : id === fs.job.hauler ? 'Abfahrer' : 'Traktor';
+      return `<button class="chip ${UI.follow === id ? 'on' : ''}" data-act="follow" data-id="${id}">📷 ${label} folgen</button>`;
+    }).join('')}</div>`;
   } else if (m.q) {
     html += `<div class="sheet-row"><button class="btn" data-act="cancel">Auftrag abbrechen</button></div>`;
   } else if (UI.pickCrop) {
@@ -142,9 +185,7 @@ function updateSheetDynamic() {
     status = `${JOBS[j.kind].name}${j.kind === 'saeen' ? ` (${CROPS[j.crop].name})` : ''}: ${Math.floor(frac * 100)} %`;
     const v = S.vehicles.find((x) => x.id === j.veh);
     if (v) {
-      const t = v.tasks[0];
-      const where = !t ? '' : t.t === 'work' && v.unloading ? 'überlädt während der Fahrt' : t.t === 'work' && v.waitTank ? 'wartet auf den Abfahrer' : t.t === 'goto' ? 'fährt' : t.t === 'work' ? 'arbeitet' : t.t === 'overload' ? 'überlädt' : t.t === 'waitHauler' || t.t === 'waitEscort' ? 'wartet auf den Abfahrer' : t.t === 'sell' ? 'lädt am Silo ab' : '';
-      detail = `${v.type === 'combine' ? 'Mähdrescher' : 'Traktor'} ${where}`;
+      detail = `${v.type === 'combine' ? 'Mähdrescher' : 'Traktor'} ${vehicleDoing(v)}`;
       if (v.type === 'combine') detail += ` · Korntank ${fmtT(v.load)} / ${fmtT(tankCap())}`;
       if (j.kind === 'ernten') detail += j.hauler != null ? ' · Abfahrer hilft' : ' · ohne Abfahrer';
       if (j.kind === 'ernten' && S.weather === 'regen') detail += ' · Regen bremst';
@@ -285,6 +326,22 @@ function onAction(btn) {
       if (DEV.open) renderDev();
       break;
     }
+    case 'follow': startFollow(+btn.dataset.id); break;
+    case 'followAny': {
+      const v = S.vehicles.find((x) => x.busy) || S.vehicles[0];
+      if (v) startFollow(v.id);
+      break;
+    }
+    case 'followNext': case 'followPrev': {
+      // besetzte Fahrzeuge reihum, sonst alle
+      const busy = S.vehicles.filter((x) => x.busy);
+      const pool = busy.length ? busy : S.vehicles;
+      const k = pool.findIndex((x) => x.id === UI.follow);
+      const next = pool[k < 0 ? 0 : (k + (act === 'followNext' ? 1 : -1) + pool.length) % pool.length];
+      if (next) startFollow(next.id);
+      break;
+    }
+    case 'followStop': stopFollow(); break;
     case 'welcomeOk': $('#welcome').classList.add('hidden'); break;
     case 'installClose': S.hideInstall = true; UI.installHint = false; break;
     case 'reset':
@@ -307,4 +364,47 @@ function initUI() {
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const standalone = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
   UI.installHint = isIOS && !standalone && !S.hideInstall;
+}
+
+// ---------- Kamera folgt einem Fahrzeug ----------
+function startFollow(id) {
+  if (UI.follow == null && R.cam.z < 2.2) UI.followZoom = 2.2;
+  UI.follow = id;
+  document.body.classList.add('following');
+  $('#follow').classList.remove('hidden');
+  updateFollowBar();
+}
+function stopFollow() {
+  if (UI.follow == null) return;
+  UI.follow = null; UI.followZoom = 0;
+  document.body.classList.remove('following');
+  $('#follow').classList.add('hidden');
+  UI.sheetKey = '';
+}
+function updateFollowBar() {
+  if (UI.follow == null) return;
+  const v = vehById(UI.follow);
+  if (!v) { stopFollow(); return; }
+  const where = v.job != null ? ` · ${FIELDS[v.job].name}` : '';
+  document.querySelector('[data-dyn="fname"]').textContent = vehicleName(v);
+  document.querySelector('[data-dyn="fact"]').textContent = vehicleDoing(v) + where + (v.load > 0.05 ? ` · ${fmtT(v.load)}` : '');
+}
+// Kamera weich nachführen; Fahrzeug in die Mitte des freien Bereichs zwischen Kopfzeile und unterer Karte
+function followStep(dt) {
+  if (UI.follow == null || !R.W) return;
+  const v = vehById(UI.follow);
+  if (!v) { stopFollow(); return; }
+  if (UI.followZoom) {
+    const k = 1 - Math.exp(-dt * 4);
+    R.cam.z += (UI.followZoom - R.cam.z) * k;
+    if (Math.abs(UI.followZoom - R.cam.z) < 0.01) { R.cam.z = UI.followZoom; UI.followZoom = 0; }
+  }
+  const z = R.cam.z;
+  const bar = $('#follow').getBoundingClientRect();
+  const sy = (Math.max(hudBottom(), bar.bottom + 6) + sheetTop()) / 2;
+  const tx = v.x - R.W / z / 2, ty = v.y - sy / z;
+  const k = 1 - Math.exp(-dt * 7);
+  R.cam.x += (tx - R.cam.x) * k;
+  R.cam.y += (ty - R.cam.y) * k;
+  clampCam();
 }

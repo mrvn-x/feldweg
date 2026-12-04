@@ -2,7 +2,7 @@
 // ---------- Welt & Spieldaten ----------
 // Maßstab: 5 Welt-Pixel = 1 Meter.
 
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 const M_PER_PX = 0.2;
 const WORLD_W = 1500;
 const WORLD_H = 2700;
