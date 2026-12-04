@@ -452,7 +452,7 @@ function jobGeomPoly(fi, w, tr) {
   const corner = (A, V, C, r) => {
     const [ax, ay, l1] = unit(A, V), [cx, cy, l2] = unit(V, C);
     const phi = Math.acos(clamp(ax * cx + ay * cy, -1, 1));
-    if (phi < 0.02) { add(V[0], V[1]); return; }
+    if (phi < 0.02) { add(V[0], V[1]); return 0; }
     const tl = Math.min(r * Math.tan(Math.min(phi, 2.6) / 2), l1 * 0.5, l2 * 0.5);
     const P1 = [V[0] - ax * tl, V[1] - ay * tl], P2 = [V[0] + cx * tl, V[1] + cy * tl];
     const k = Math.max(3, Math.ceil(phi / 0.12));
@@ -460,6 +460,7 @@ function jobGeomPoly(fi, w, tr) {
       const t = i / k, s = 1 - t;
       add(s * s * P1[0] + 2 * s * t * V[0] + t * t * P2[0], s * s * P1[1] + 2 * s * t * V[1] + t * t * P2[1]);
     }
+    return tl;
   };
 
   // --- Vorgewende-Runden, Start an der Kante zur Straße (Zufahrt) ---
@@ -492,12 +493,12 @@ function jobGeomPoly(fi, w, tr) {
     // Ecken in Fahrtrichtung: e0+1, e0+2, …, e0
     const idx = [];
     for (let j = 1; j <= m; j++) idx.push((e0 + j) % m);
-    const ds = {}, de = {};
+    const ds = {}, de = {}, tls = {};
     let last = S;
     idx.forEach((vi, q) => {
       const V = Q[vi], next = q === m - 1 ? S : Q[(vi + 1) % m];
       const r = Math.min(R, Math.max(15, c));
-      ds[vi] = d; corner(last, V, next, r); de[vi] = d;
+      ds[vi] = d; tls[vi] = corner(last, V, next, r); de[vi] = d;
       last = V;
     });
     add(S[0], S[1]);
@@ -506,17 +507,20 @@ function jobGeomPoly(fi, w, tr) {
       const a = Q[(vi - 1 + m) % m], v = Q[vi], b = Q[(vi + 1) % m];
       return cross([v[0] - a[0], v[1] - a[1]], [b[0] - v[0], b[1] - v[1]]) > 0 ? w * 1.5 : w / 2;
     };
-    const strip = (A, B, exA, exB, d0, d1) => {
+    // Zeitachse 1:1 zur Fahrstrecke: dA = Strecke, bei der das Fahrzeug auf Höhe von A ist
+    // (nach der gerundeten Ecke ist es tl hinter dem Eckpunkt), so bleibt die Farbe am Fahrzeug
+    const strip = (A, B, exA, exB, dA) => {
       const [ux, uy, L] = unit(A, B);
-      const nx = -uy, ny = ux;
-      band([A[0] - ux * exA - nx * (w / 2), A[1] - uy * exA - ny * (w / 2)], [ux, uy], L + exA + exB, w, d0, d1);
+      const nx = -uy, ny = ux, len = L + exA + exB, d0 = dA - exA;
+      band([A[0] - ux * exA - nx * (w / 2), A[1] - uy * exA - ny * (w / 2)], [ux, uy], len, w, d0, d0 + len);
     };
-    strip(S, Q[(e0 + 1) % m], 0, ext((e0 + 1) % m), start, de[(e0 + 1) % m]);
+    const atV = (vi) => de[vi] - (tls[vi] || 0);
+    strip(S, Q[(e0 + 1) % m], 0, ext((e0 + 1) % m), start);
     for (let j = 1; j < m; j++) {
       const a = (e0 + j) % m, b = (e0 + j + 1) % m;
-      strip(Q[a], Q[b], ext(a), ext(b), ds[a], de[b]);
+      strip(Q[a], Q[b], ext(a), ext(b), atV(a));
     }
-    strip(Q[e0], S, ext(e0), 0, ds[e0], d);   // Rest der Zufahrtskante bis zum Startpunkt
+    strip(Q[e0], S, ext(e0), 0, atV(e0));   // Rest der Zufahrtskante bis zum Startpunkt
     rings.push({ c, d0: start, d1: d });
     marks.push({ d, kind: 'ring', k });
     prevS = S; prevPos = pk;
